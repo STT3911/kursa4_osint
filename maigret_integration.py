@@ -21,7 +21,7 @@ _MAIGRET_AVAILABLE: bool | None = None
 
 def _sanitize_username(username: str) -> str:
     username = (username or "").strip().lstrip("@")
-    if not _USERNAME_RE.match(username):
+    if not _USERNAME_RE.fullmatch(username) or username.startswith(("-", ".")):
         raise ValueError(f"Invalid username format: {username!r}")
     return username
 
@@ -40,13 +40,11 @@ def is_maigret_available() -> bool:
     return _MAIGRET_AVAILABLE
 
 def _parse_maigret_json(json_path: Path, username: str) -> list[dict[str, str]]:
-    if not json_path.exists() or json_path.stat().st_size > 8 * 1024 * 1024:
-        return []
-
-    try:
-        data: dict[str, Any] = json.loads(json_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return []
+    if json_path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("Maigret JSON exceeds size limit")
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Expected a Maigret JSON object")
 
     accounts: list[dict[str, str]] = []
     roots: list[dict[str, Any]]
@@ -140,18 +138,14 @@ def run_maigret(username: str, timeout: int = 120, top_sites: int = 500) -> list
             check=False,
         )
 
-        json_candidates = list(outdir.glob("*.json"))
-        accounts: list[dict[str, str]] = []
-        for json_file in json_candidates:
-            accounts = _parse_maigret_json(json_file, username)
-            if accounts:
-                break
-
-        if process.returncode not in (0, 1) and not accounts:
-            stderr = process.stderr.strip()[:200]
-            raise RuntimeError(stderr or f"Maigret exited with code {process.returncode}")
-
-        return accounts
+        if process.returncode != 0:
+            raise RuntimeError(f"Maigret завершился с кодом {process.returncode}")
+        reports = sorted(outdir.glob("*.json"))
+        if not reports:
+            raise RuntimeError("Maigret не создал JSON для текущего запроса")
+        if len(reports) != 1:
+            raise ValueError("Maigret вернул несколько отчётов для одного запроса")
+        return _parse_maigret_json(reports[0], username)
 
     finally:
         try:
@@ -171,20 +165,25 @@ def process_maigret_check(user_id: int, username: str, timeout: int = 120) -> di
         database.mark_enrichment_skipped(user_id, username, "maigret")
         return {"status": "skipped", "found_count": 0, "message": "Maigret не установлен."}
 
+    run_id = None
     try:
+        run_id = database.start_source_run(user_id, username, "maigret")
         accounts = run_maigret(username=username, timeout=timeout)
-        found_count = database.save_social_accounts(user_id, username, accounts, source="maigret")
-        database.mark_enrichment_done(user_id, username, "maigret", found_count)
+        found_count = database.save_social_accounts(user_id, username, accounts, source="maigret", run_id=run_id)
         return {
             "status": "done",
             "found_count": found_count,
             "message": f"Maigret: найдено {found_count} аккаунтов для @{username}",
         }
+    except database.StaleUsernameCheck as exc:
+        return {"status": "stale", "found_count": 0, "message": str(exc)}
     except subprocess.TimeoutExpired:
         err = "Maigret timed out"
-        database.mark_enrichment_error(user_id, username, "maigret", err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "maigret", run_id, err)
         return {"status": "timeout", "found_count": 0, "message": err}
     except Exception as exc:
         err = f"Maigret check failed ({type(exc).__name__}): {exc}"
-        database.mark_enrichment_error(user_id, username, "maigret", err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "maigret", run_id, err)
         return {"status": "error", "found_count": 0, "message": err}

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+import hashlib
+import logging
+import os
+import sqlite3
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 import database
 from config import env_first, load_env_file
@@ -11,7 +17,7 @@ from ai_classifier import normalize_username
 
 try:
     from telethon import TelegramClient
-    from telethon.errors import FloodWaitError
+    from telethon.errors import FloodWaitError, SessionPasswordNeededError
     from telethon.tl.functions.users import GetFullUserRequest
 except ImportError as exc:
     TelegramClient = None
@@ -20,6 +26,8 @@ except ImportError as exc:
     IMPORT_ERROR = exc
 else:
     IMPORT_ERROR = None
+
+log = logging.getLogger(__name__)
 
 EventCallback = Callable[[dict], None] | None
 
@@ -37,88 +45,123 @@ class TelegramCollector:
         api_hash: str,
         session_name: str = "osint_session",
         delay_seconds: float = 1.5,
+        prompt: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         load_env_file()
         self.api_id = str(api_id or "").strip() or env_first("TELEGRAM_API_ID", "TG_API_ID")
         self.api_hash = str(api_hash or "").strip() or env_first("TELEGRAM_API_HASH", "TG_API_HASH")
         self.session_name = session_name or "osint_session"
         self.delay_seconds = delay_seconds
+        self.prompt = prompt
 
     def _emit(self, callback: EventCallback, event_type: str, **payload: object) -> None:
         if callback is not None:
             callback({"type": event_type, **payload})
 
-    async def _download_avatar(self, client: TelegramClient, user: object, event_callback: EventCallback) -> str:
-        user_id = int(getattr(user, "id"))
-        database.AVATARS_DIR.mkdir(parents=True, exist_ok=True)
-        photo_file = database.AVATARS_DIR / f"{user_id}.jpg"
-        if photo_file.is_file() and photo_file.stat().st_size > 0:
-            return database.normalize_avatar_path(user_id, str(Path("avatars") / photo_file.name))
-        if photo_file.exists() and photo_file.stat().st_size == 0:
-            photo_file.unlink(missing_ok=True)
+    def _stage(self, callback: EventCallback, stage: str, message: str) -> None:
+        log.info("Telegram: %s", stage)
+        self._emit(callback, "log", stage=stage, message=message)
 
-        photo_source = user
-        use_media_download = False
-        if not getattr(user, "photo", None):
-            try:
-                photos = await client.get_profile_photos(user, limit=1)
-                if photos:
-                    photo_source = photos[0]
-                    use_media_download = True
-                else:
-                    return ""
-            except FloodWaitError as exc:
-                self._emit(
-                    event_callback,
-                    "log",
-                    message=f"Photo lookup rate limit reached. Sleeping {exc.seconds}s.",
-                )
-                await asyncio.sleep(exc.seconds)
-                return ""
-            except Exception as exc:
-                self._emit(
-                    event_callback,
-                    "log",
-                    message=f"Photo lookup failed for {user_id}: {type(exc).__name__}",
-                )
-                return ""
+    async def _ask(self, callback: EventCallback, field: str) -> str:
+        self._stage(callback, "waiting_" + field, "Ожидается ввод данных для входа в Telegram.")
+        value = await self.prompt(field)
+        if not value or not value.strip():
+            raise asyncio.CancelledError()
+        return value.strip()
 
+    @asynccontextmanager
+    async def session(self, callback: EventCallback = None):
+        if IMPORT_ERROR is not None:
+            self._stage(callback, "failed", "Telethon не установлен.")
+            raise RuntimeError("Установите Telethon из requirements.txt.")
+        if not self.api_id.isdigit() or not self.api_hash:
+            self._stage(callback, "failed", "Укажите числовой Telegram API ID и API Hash.")
+            raise RuntimeError("Укажите числовой Telegram API ID и API Hash.")
+        session_file = self.session_name
+        if not session_file.endswith(".session"):
+            session_file += ".session"
+        key = os.path.normcase(str(Path(session_file).resolve()))
+        session_hash = hashlib.sha256(key.encode()).hexdigest()
+        lock_dir = Path(tempfile.gettempdir()) / "osint-telegram-locks"
+        lock_dir.mkdir(exist_ok=True)
+        lease = sqlite3.connect(lock_dir / (session_hash + ".sqlite"), timeout=0)
+        client = None
         try:
-            if use_media_download:
-                downloaded = await client.download_media(photo_source, file=str(photo_file))
-            else:
-                downloaded = await client.download_profile_photo(photo_source, file=str(photo_file))
-        except FloodWaitError as exc:
-            self._emit(
-                event_callback,
-                "log",
-                message=f"Photo download rate limit reached. Sleeping {exc.seconds}s.",
-            )
-            await asyncio.sleep(exc.seconds)
-            return ""
-        except Exception as exc:
-            self._emit(
-                event_callback,
-                "log",
-                message=f"Photo download failed for {user_id}: {type(exc).__name__}",
-            )
-            return ""
-
-        candidates = [Path(downloaded)] if downloaded else []
-        candidates.append(photo_file)
-        for candidate in candidates:
-            if not candidate.is_absolute():
-                candidate = candidate.resolve()
             try:
-                candidate.relative_to(database.AVATARS_DIR.resolve())
-            except ValueError:
-                continue
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return database.normalize_avatar_path(user_id, str(Path("avatars") / candidate.name))
-        for candidate in candidates:
-            if candidate.exists() and candidate.is_file() and candidate.stat().st_size == 0:
-                candidate.unlink(missing_ok=True)
-        return ""
+                lease.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorname", "") == "SQLITE_BUSY" or "locked" in str(exc).lower():
+                    raise RuntimeError("Эта Telegram-сессия уже используется.") from exc
+                raise
+            self._stage(callback, "connecting", "Подключение к Telegram…")
+            client = TelegramClient(self.session_name, int(self.api_id), self.api_hash,
+                                    flood_sleep_threshold=0)
+            await asyncio.wait_for(client.connect(), timeout=20)
+            if not await asyncio.wait_for(client.is_user_authorized(), timeout=20):
+                self._stage(callback, "authorization_required", "Telegram требует авторизацию.")
+                if self.prompt is None:
+                    raise RuntimeError("Откройте Tkinter и войдите в Telegram с тем же именем сессии.")
+                phone = await self._ask(callback, "phone")
+                sent = await asyncio.wait_for(client.send_code_request(phone), timeout=30)
+                code = await self._ask(callback, "code")
+                try:
+                    await asyncio.wait_for(
+                        client.sign_in(phone=phone, code=code, phone_code_hash=sent.phone_code_hash),
+                        timeout=30,
+                    )
+                except SessionPasswordNeededError:
+                    password = await self._ask(callback, "password")
+                    await asyncio.wait_for(client.sign_in(password=password), timeout=30)
+            self._stage(callback, "authorized", "Сессия Telegram готова.")
+            yield client
+        except asyncio.CancelledError:
+            self._stage(callback, "cancelled", "Операция Telegram отменена.")
+            raise
+        except Exception as exc:
+            self._stage(callback, "failed", f"Ошибка Telegram ({type(exc).__name__}).")
+            raise
+        finally:
+            try:
+                if client is not None:
+                    await asyncio.wait_for(client.disconnect(), timeout=10)
+            finally:
+                lease.close()
+
+    async def _download_avatar(self, client: TelegramClient, user: object,
+                               event_callback: EventCallback) -> str | None:
+        if getattr(user, "min", False):
+            return None
+        photo = getattr(user, "photo", None)
+        if not getattr(photo, "photo_id", None):
+            return ""
+        user_id = int(user.id)
+        photo_dir = database.AVATARS_DIR
+        photo_dir.mkdir(parents=True, exist_ok=True)
+        photo_file = photo_dir / f"{user_id}_{photo.photo_id}.jpg"
+        if photo_file.is_file() and photo_file.stat().st_size > 0:
+            return f"avatars/{photo_file.name}"
+        partial = photo_file.with_suffix(".part")
+        try:
+            with partial.open("wb") as handle:
+                downloaded = await asyncio.wait_for(client.download_profile_photo(user, file=handle), timeout=20)
+            if downloaded and partial.stat().st_size:
+                partial.replace(photo_file)
+                return f"avatars/{photo_file.name}"
+        except Exception as exc:
+            self._emit(event_callback, "log", message=f"Ошибка получения аватара ({type(exc).__name__}).")
+        finally:
+            partial.unlink(missing_ok=True)
+        return None
+
+    async def _read_bio(self, client, user, callback: EventCallback) -> str | None:
+        try:
+            full = await asyncio.wait_for(client(GetFullUserRequest(id=user)), timeout=20)
+            return full.full_user.about or ""
+        except FloodWaitError as exc:
+            self._stage(callback, "rate_limited", f"Telegram ограничил запросы. Повторите через {exc.seconds} с.")
+        except Exception as exc:
+            self._emit(callback, "log", message=f"Bio временно недоступно ({type(exc).__name__}).")
+        return None
 
     async def collect_profile(
         self,
@@ -127,42 +170,17 @@ class TelegramCollector:
         event_callback: EventCallback = None,
     ) -> dict:
         database.init_db()
-        if IMPORT_ERROR is not None:
-            raise RuntimeError(
-                "Telethon is not installed. Install dependencies from requirements.txt first."
-            )
-        if not self.api_id or not self.api_hash:
-            raise RuntimeError(
-                "Telegram API credentials are required. Set TELEGRAM_API_ID and TELEGRAM_API_HASH "
-                "(or TG_API_ID and TG_API_HASH), or enter them in the desktop app."
-            )
-        if not self.api_id.isdigit():
-            raise RuntimeError("Telegram API ID must be a number.")
-
         normalized_target = normalize_username(target)
         if not normalized_target:
             raise ValueError("Telegram profile target is empty.")
         entity_target: str | int = int(normalized_target) if normalized_target.isdigit() else normalized_target
 
-        client = TelegramClient(self.session_name, int(self.api_id), self.api_hash)
-        await client.start()
-        self._emit(event_callback, "log", message=f"Resolving Telegram profile {target}")
-
-        try:
-            user = await client.get_entity(entity_target)
-            bio = ""
-            try:
-                full_user = await client(GetFullUserRequest(id=user))
-                bio = full_user.full_user.about or ""
-            except FloodWaitError as exc:
-                self._emit(
-                    event_callback,
-                    "log",
-                    message=f"Telegram rate limit reached. Sleeping {exc.seconds}s.",
-                )
-                await asyncio.sleep(exc.seconds)
-            except Exception:
-                bio = ""
+        async with self.session(event_callback) as client:
+            self._stage(event_callback, "fetching", "Получение профиля Telegram…")
+            user = await asyncio.wait_for(client.get_entity(entity_target), timeout=25)
+            if not hasattr(user, "first_name"):
+                raise ValueError("Укажите профиль пользователя Telegram.")
+            bio = await self._read_bio(client, user, event_callback)
 
             photo_path = await self._download_avatar(client, user, event_callback)
 
@@ -209,12 +227,8 @@ class TelegramCollector:
             }
             self._emit(event_callback, "profile_collected", **result)
             self._emit(event_callback, "progress", stats=result["stats"])
+            self._stage(event_callback, "done", "Получение профиля завершено.")
             return result
-        except Exception as exc:
-            self._emit(event_callback, "error", message=f"Failed to process profile {target}: {exc}")
-            raise
-        finally:
-            await client.disconnect()
 
     async def collect_group(
         self,
@@ -223,27 +237,20 @@ class TelegramCollector:
         event_callback: EventCallback = None,
     ) -> CollectionStats:
         database.init_db()
-        if IMPORT_ERROR is not None:
-            raise RuntimeError(
-                "Telethon is not installed. Install dependencies from requirements.txt first."
-            )
-        if not self.api_id or not self.api_hash:
-            raise RuntimeError(
-                "Telegram API credentials are required. Set TELEGRAM_API_ID and TELEGRAM_API_HASH "
-                "(or TG_API_ID and TG_API_HASH), or enter them in the desktop app."
-            )
-        if not self.api_id.isdigit():
-            raise RuntimeError("Telegram API ID must be a number.")
+        if limit_new_users < 1 or not group_name:
+            raise ValueError("Укажите группу и положительный лимит.")
 
         stats = CollectionStats()
         existing_users = database.get_existing_user_ids()
 
-        client = TelegramClient(self.session_name, int(self.api_id), self.api_hash)
-        await client.start()
-        self._emit(event_callback, "log", message=f"Collecting users from @{group_name}")
-
-        try:
-            async for user in client.iter_participants(group_name):
+        async with self.session(event_callback) as client:
+            self._stage(event_callback, "fetching", "Получение участников Telegram…")
+            participants = client.iter_participants(group_name)
+            while True:
+                try:
+                    user = await asyncio.wait_for(anext(participants), timeout=25)
+                except StopAsyncIteration:
+                    break
                 is_existing = user.id in existing_users
 
                 if is_existing:
@@ -252,8 +259,8 @@ class TelegramCollector:
                     database.save_profile(
                         user_id=user.id,
                         first_name=user.first_name,
-                        username=user.username,
-                        bio="",
+                        username=(user.username or "") if not getattr(user, "min", False) else None,
+                        bio=None,
                         photo_path=photo_path,
                     )
                     database.link_user_group(user.id, group_name)
@@ -278,27 +285,14 @@ class TelegramCollector:
                     )
                     continue
 
-                bio = ""
-                try:
-                    full_user = await client(GetFullUserRequest(id=user))
-                    bio = full_user.full_user.about or ""
-                except FloodWaitError as exc:
-                    self._emit(
-                        event_callback,
-                        "log",
-                        message=f"Telegram rate limit reached. Sleeping {exc.seconds}s.",
-                    )
-                    await asyncio.sleep(exc.seconds)
-                    continue
-                except Exception:
-                    bio = ""
+                bio = await self._read_bio(client, user, event_callback)
 
                 photo_path = await self._download_avatar(client, user, event_callback)
 
                 database.save_profile(
                     user_id=user.id,
                     first_name=user.first_name,
-                    username=user.username,
+                    username=(user.username or "") if not getattr(user, "min", False) else None,
                     bio=bio,
                     photo_path=photo_path,
                 )
@@ -347,12 +341,7 @@ class TelegramCollector:
                     break
 
                 await asyncio.sleep(self.delay_seconds)
-        except Exception as exc:
-            self._emit(event_callback, "error", message=f"Failed to process @{group_name}: {exc}")
-            raise
-        finally:
-            await client.disconnect()
-
+        self._stage(event_callback, "done", "Сбор участников завершён.")
         self._emit(event_callback, "completed", stats=stats.__dict__)
         self._emit(event_callback, "progress", stats=database.get_dashboard_stats())
         return stats

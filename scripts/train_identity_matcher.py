@@ -5,37 +5,34 @@ import csv
 import json
 import sys
 from collections import Counter
+import hashlib
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import database
+from spiderfoot_integration import canonical_url
 from identity_matcher import (
     FEATURE_NAMES,
     IDENTITY_MODEL_PATH,
-    IDENTITY_REPORT_PATH,
     MODELS_DIR,
-    IdentityMatcher,
+    _rule_score,
     build_identity_features,
 )
 
 try:
     import joblib
-    import numpy as np
-    from sklearn.calibration import CalibratedClassifierCV
+    from sklearn import __version__ as sklearn_version
     from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import (
-        accuracy_score,
-        classification_report,
         confusion_matrix,
         f1_score,
         precision_score,
         recall_score,
         roc_auc_score,
     )
-    from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 except ImportError as exc:
     raise SystemExit(
         "Missing ML dependencies. Install requirements.txt before training: "
@@ -61,6 +58,7 @@ def _row_profile(row: dict[str, str]) -> dict[str, Any]:
         "first_name": row.get("telegram_name") or row.get("first_name", ""),
         "username": row.get("telegram_username") or row.get("username", ""),
         "bio": row.get("telegram_bio") or row.get("bio", ""),
+        "links": row.get("telegram_links", ""),
     }
 
 def _row_account(row: dict[str, str]) -> dict[str, Any]:
@@ -69,6 +67,9 @@ def _row_account(row: dict[str, str]) -> dict[str, Any]:
         "profile_url": row.get("profile_url", ""),
         "username": row.get("account_username") or row.get("external_username") or row.get("username", ""),
         "source": row.get("source", ""),
+        "observed_username": row.get("observed_username", ""),
+        "links": row.get("account_links", ""),
+        "observed_profile_url": row.get("observed_profile_url", ""),
         "display_name": row.get("account_name") or row.get("display_name", ""),
         "bio": row.get("account_bio") or row.get("external_bio", ""),
         "description": row.get("description", ""),
@@ -81,31 +82,53 @@ def load_labeled_pairs(path: Path) -> list[dict[str, Any]]:
             "Run --export-candidates first, fill the label column, then train."
         )
 
-    rows: list[dict[str, Any]] = []
+    rows = []
+    entities = {}
+    seen_pairs = set()
+    valid_splits = {"train", "validation", "test"}
     with path.open("r", encoding="utf-8-sig", newline="") as file_obj:
         reader = csv.DictReader(file_obj, delimiter=";")
-        for raw in reader:
-            label = _label_to_int(raw.get("label", ""))
-            if label is None:
+        for line, raw in enumerate(reader, start=2):
+            label_value = (raw.get("label") or "").strip().lower()
+            if not label_value:
                 continue
+            label = _label_to_int(label_value)
+            if label is None and label_value not in {"unknown", "uncertain", "не установлено"}:
+                raise ValueError(f"Row {line}: invalid label")
             profile = _row_profile(raw)
             account = _row_account(raw)
-            if not profile["username"] or not account["profile_url"]:
-                continue
+            split = (raw.get("split") or "").strip().lower()
+            left = (raw.get("left_person_id") or "").strip()
+            right = (raw.get("right_person_id") or "").strip()
+            origin = (raw.get("origin") or "").strip().lower()
+            if split not in valid_splits or not left or not right or not profile["user_id"]:
+                raise ValueError(f"Row {line}: split, both person IDs and user_id are required")
+            if origin not in {"controlled", "consented", "synthetic"}:
+                raise ValueError(f"Row {line}: declare origin (controlled, consented or synthetic)")
+            if label is not None and (left == right) != bool(label):
+                raise ValueError(f"Row {line}: label conflicts with the two person IDs")
+            url = canonical_url(account["profile_url"])
+            if account["observed_profile_url"] and canonical_url(account["observed_profile_url"]) != url:
+                raise ValueError(f"Row {line}: observed URL does not match the candidate")
+            pair = (str(profile["user_id"]), url)
+            if pair in seen_pairs:
+                raise ValueError(f"Row {line}: duplicate pair")
+            seen_pairs.add(pair)
+            for entity, person in ((("telegram", pair[0]), left), (("account", url), right)):
+                entry = entities.setdefault(entity, (split, person))
+                if entry != (split, person):
+                    raise ValueError(f"Row {line}: account crosses splits or has inconsistent person IDs")
+            for person in (left, right):
+                if entities.setdefault(("person", person), split) != split:
+                    raise ValueError(f"Row {line}: person crosses splits")
             features = build_identity_features(profile, account)
-            rows.append(
-                {
-                    "profile": profile,
-                    "account": account,
-                    "features": features,
-                    "label": label,
-                }
-            )
+            rows.append({"profile": profile, "account": account, "features": features,
+                         "label": label, "split": split, "origin": origin})
     return rows
+
 
 def export_candidates(path: Path) -> Path:
     database.init_db()
-    matcher = IdentityMatcher()
     with database.get_connection() as conn:
         rows = conn.execute(
             """
@@ -120,14 +143,21 @@ def export_candidates(path: Path) -> Path:
                 s.source
             FROM profiles p
             JOIN social_accounts s ON s.user_id = p.user_id
+            WHERE s.active
             ORDER BY p.user_id, s.site_name, s.source
             """
         ).fetchall()
 
     fieldnames = [
         "label",
-        "rule_score",
-        "rule_verdict",
+        "split",
+        "left_person_id",
+        "right_person_id",
+        "origin",
+        "observed_username",
+        "observed_profile_url",
+        "telegram_links",
+        "account_links",
         "user_id",
         "telegram_name",
         "telegram_username",
@@ -143,17 +173,17 @@ def export_candidates(path: Path) -> Path:
     with path.open("w", encoding="utf-8-sig", newline="") as file_obj:
         writer = csv.DictWriter(file_obj, fieldnames=fieldnames, delimiter=";")
         writer.writeheader()
+        seen = set()
         for row in rows:
             raw = dict(row)
-            profile = _row_profile(raw)
-            account = _row_account(raw)
-            match = matcher.match(profile, account)
+            key = (raw["user_id"], canonical_url(raw["profile_url"]))
+            if key in seen:
+                continue
+            seen.add(key)
             writer.writerow(
                 {
                     **raw,
                     "label": "",
-                    "rule_score": match["same_person_score"],
-                    "rule_verdict": match["identity_verdict"],
                     "account_name": "",
                     "account_bio": "",
                     "notes": "",
@@ -161,95 +191,61 @@ def export_candidates(path: Path) -> Path:
             )
     return path
 
-def _find_optimal_threshold(y_test: list[int], y_prob: list[float]) -> float:
+def _find_optimal_threshold(y_validation: list[int], y_prob: list[float]) -> float:
     best_f1 = -1.0
     best_thresh = 0.5
     for thresh in [t / 100 for t in range(30, 80, 5)]:
         preds = [1 if p >= thresh else 0 for p in y_prob]
-        f1 = f1_score(y_test, preds, pos_label=1, zero_division=0)
+        f1 = f1_score(y_validation, preds, pos_label=1, zero_division=0)
         if f1 > best_f1:
             best_f1 = f1
             best_thresh = thresh
     return best_thresh
 
-def _build_report(
-    rows: list[dict[str, Any]],
-    y_test: list[int],
-    y_pred: list[int],
-    y_prob: list[float],
-    classifier_name: str,
-    random_state: int,
-    cv_scores: dict[str, Any] | None = None,
-    threshold: float = 0.5,
-) -> dict[str, Any]:
-    labels = [0, 1]
-    try:
-        roc_auc = roc_auc_score(y_test, y_prob)
-    except ValueError:
-        roc_auc = 0.0
-
-    thresh_preds = [1 if p >= threshold else 0 for p in y_prob]
-
-    report: dict[str, Any] = {
-        "task": "identity linkage / same-person account matching",
-        "classifier": classifier_name,
-        "feature_names": FEATURE_NAMES,
-        "rows_total": len(rows),
-        "class_distribution": dict(Counter(row["label"] for row in rows)),
-        "random_state": random_state,
-        "decision_threshold": round(threshold, 2),
-        "accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
-        "accuracy_at_threshold": round(float(accuracy_score(y_test, thresh_preds)), 4),
-        "roc_auc": round(float(roc_auc), 4),
-        "precision_same_person": round(float(precision_score(y_test, thresh_preds, pos_label=1, zero_division=0)), 4),
-        "recall_same_person": round(float(recall_score(y_test, thresh_preds, pos_label=1, zero_division=0)), 4),
-        "f1_same_person": round(float(f1_score(y_test, thresh_preds, pos_label=1, zero_division=0)), 4),
-        "classification_report": classification_report(
-            y_test,
-            thresh_preds,
-            labels=labels,
-            target_names=["different_person", "same_person"],
-            output_dict=True,
-            zero_division=0,
-        ),
-        "confusion_matrix": {
-            "labels": ["different_person", "same_person"],
-            "matrix": confusion_matrix(y_test, thresh_preds, labels=labels).tolist(),
-        },
-        "examples": [
-            {
-                "label": row["label"],
-                "telegram_username": row["profile"].get("username"),
-                "site_name": row["account"].get("site_name"),
-                "profile_url": row["account"].get("profile_url"),
-                "features": row["features"],
-            }
-            for row in rows[:20]
-        ],
+def decision_metrics(labels: list[int | None], predictions: list[int | None]) -> dict:
+    known = [(label, prediction) for label, prediction in zip(labels, predictions)
+             if label is not None]
+    # Refusals count as no positive decision in the operational metrics.
+    actual = [label for label, _ in known]
+    predicted = [int(prediction == 1) for _, prediction in known]
+    tn, fp, fn, tp = confusion_matrix(actual, predicted, labels=[0, 1]).ravel()
+    return {
+        "test_pairs": len(labels),
+        "known_labels": len(known),
+        "unknown_labels": len(labels) - len(known),
+        "refusals_known": sum(prediction is None for _, prediction in known),
+        "refusals_unknown": sum(label is None and pred is None for label, pred in zip(labels, predictions)),
+        "coverage_known": round(sum(prediction is not None for _, prediction in known) / len(known), 4),
+        "tp": int(tp), "fp": int(fp), "tn": int(tn), "fn": int(fn),
+        "false_match_rate": round(float(fp / (fp + tn)), 4),
+        "precision": round(float(precision_score(actual, predicted, zero_division=0)), 4),
+        "recall": round(float(recall_score(actual, predicted, zero_division=0)), 4),
+        "f1": round(float(f1_score(actual, predicted, zero_division=0)), 4),
     }
-    if cv_scores:
-        report["cross_validation"] = cv_scores
-    return report
+
 
 def train(args: argparse.Namespace) -> dict[str, Any]:
     rows = load_labeled_pairs(args.labels)
-    distribution = Counter(row["label"] for row in rows)
-    if len(rows) < args.min_rows:
-        raise SystemExit(f"Not enough labeled pairs: {len(rows)}. Need at least {args.min_rows}.")
-    if distribution.get(0, 0) < 2 or distribution.get(1, 0) < 2:
-        raise SystemExit("Need at least two positive and two negative labeled pairs.")
+    known = [row for row in rows if row["label"] is not None]
+    if len(known) < args.min_rows:
+        raise ValueError(f"Need at least {args.min_rows} labeled pairs, got {len(known)}")
+    split = {group: [row for row in known if row["split"] == group]
+             for group in ("train", "validation", "test")}
+    for name, records in split.items():
+        if {row["label"] for row in records} != {0, 1}:
+            raise ValueError(f"The {name} split must contain both labels")
+    test = [row for row in rows if row["split"] == "test"]
+    if not args.synthetic_only and any(row["origin"] == "synthetic" for row in rows):
+        raise ValueError("Run synthetic fixtures separately with --synthetic-only")
+    if args.synthetic_only and any(row["origin"] != "synthetic" for row in rows):
+        raise ValueError("Synthetic-only run requires all rows to be marked synthetic")
 
-    x = [[row["features"].get(name, 0.0) for name in FEATURE_NAMES] for row in rows]
-    y = [row["label"] for row in rows]
+    def vectors(records):
+        return [[row["features"][name] for name in FEATURE_NAMES] for row in records]
 
-    stratify = y if min(distribution.values()) >= 2 else None
-    x_train, x_test, y_train, y_test = train_test_split(
-        x,
-        y,
-        test_size=args.test_size,
-        random_state=args.random_state,
-        stratify=stratify,
-    )
+    y_train = [row["label"] for row in split["train"]]
+    y_validation = [row["label"] for row in split["validation"]]
+    y_test = [row["label"] for row in test]
 
     if args.classifier == "random_forest":
         base_model = RandomForestClassifier(
@@ -279,57 +275,75 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         )
         classifier_name = "LogisticRegression"
 
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=args.random_state)
-    cv_roc = cross_val_score(base_model, x, y, cv=cv, scoring="roc_auc")
-    cv_f1 = cross_val_score(base_model, x, y, cv=cv, scoring="f1")
-    cv_scores = {
-        "folds": 5,
-        "roc_auc_mean": round(float(np.mean(cv_roc)), 4),
-        "roc_auc_std": round(float(np.std(cv_roc)), 4),
-        "f1_mean": round(float(np.mean(cv_f1)), 4),
-        "f1_std": round(float(np.std(cv_f1)), 4),
+    model = base_model.fit(vectors(split["train"]), y_train)
+    validation_scores = model.predict_proba(vectors(split["validation"]))[:, 1]
+    threshold = _find_optimal_threshold(y_validation, validation_scores)
+    test_scores = model.predict_proba(vectors(test))[:, 1]
+    learned = [int(score >= threshold) for score in test_scores]
+    rules = [1 if (score := _rule_score(row["features"])) >= .75 else
+             (None if score >= .55 else 0) for row in test]
+    report = {
+        "sklearn_version": sklearn_version,
+        "data_sha256": hashlib.sha256(args.labels.read_bytes()).hexdigest(),
+        "synthetic_only": args.synthetic_only,
+        "classifier": classifier_name, "feature_names": FEATURE_NAMES,
+        "rows_total": len(rows), "random_state": args.random_state,
+        "split_sizes_known": {name: len(records) for name, records in split.items()},
+        "class_distribution": dict(Counter(row["label"] for row in known)),
+        "threshold_from_validation": threshold,
+        "methods": {"rules": decision_metrics(y_test, rules),
+                    "trained": decision_metrics(y_test, learned)},
+        "trained_roc_auc": float(roc_auc_score(
+            [label for label in y_test if label is not None],
+            [score for label, score in zip(y_test, test_scores) if label is not None])),
     }
-
-    model = CalibratedClassifierCV(base_model, cv=3, method="isotonic")
-    model.fit(x_train, y_train)
-
-    y_pred = list(model.predict(x_test))
-    classes = list(getattr(model, "classes_", [0, 1]))
-    probabilities = model.predict_proba(x_test)
-    positive_index = classes.index(1) if 1 in classes else -1
-    y_prob = [float(row[positive_index]) for row in probabilities]
-
-    threshold = _find_optimal_threshold(list(y_test), y_prob)
-    thresh_preds = [1 if p >= threshold else 0 for p in y_prob]
-
-    MODELS_DIR.mkdir(exist_ok=True)
-    joblib.dump(
-        {
-            "model": model,
-            "feature_names": FEATURE_NAMES,
-            "classifier": classifier_name,
-            "decision_threshold": threshold,
-        },
-        IDENTITY_MODEL_PATH,
-    )
-    report = _build_report(
-        rows=rows,
-        y_test=list(y_test),
-        y_pred=thresh_preds,
-        y_prob=y_prob,
-        classifier_name=classifier_name,
-        random_state=args.random_state,
-        cv_scores=cv_scores,
-        threshold=threshold,
-    )
-    IDENTITY_REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.compare_qwen:
+        import time
+        from qwen_identity import PROMPT_VERSION, get_reviewer
+        reviewer = get_reviewer()
+        output, errors, seconds, runtime = [], 0, [], []
+        for row in test:
+            start = time.perf_counter()
+            try:
+                result = reviewer.review(row["profile"], row["account"])
+                output.append({"likely_same_person": 1, "unlikely_same_person": 0}.get(result["verdict"]))
+                runtime.append(result.get("runtime"))
+            except Exception:
+                output.append(None)
+                errors += 1
+                runtime.append(None)
+            seconds.append(round(time.perf_counter() - start, 3))
+        report["methods"]["qwen"] = {
+            **decision_metrics(y_test, output), "errors": errors,
+            "model": Path(reviewer.model_id).name, "prompt_version": PROMPT_VERSION,
+            "first_pair_seconds": seconds[0], "subsequent_pair_seconds": seconds[1:],
+            "runtime_by_pair": runtime,
+            "errors_comparison": {
+                "qwen_corrected_rules": [index for index, (label, rule, qwen) in enumerate(zip(y_test, rules, output), 1)
+                                         if label is not None and qwen == label and rule != label],
+                "rules_corrected_qwen": [index for index, (label, rule, qwen) in enumerate(zip(y_test, rules, output), 1)
+                                         if label is not None and rule == label and qwen != label],
+            },
+        }
+    if not args.synthetic_only and args.save_model:
+        MODELS_DIR.mkdir(exist_ok=True)
+        joblib.dump({"model": model, "sklearn_version": sklearn_version,
+                     "feature_names": FEATURE_NAMES, "feature_schema_version": 3,
+                     "classifier": classifier_name, "decision_threshold": threshold},
+                    IDENTITY_MODEL_PATH)
+    if args.report:
+        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train same-person identity matcher.")
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS_PATH)
     parser.add_argument("--export-candidates", type=Path)
-    parser.add_argument("--test-size", type=float, default=0.25)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--synthetic-only", action="store_true")
+    parser.add_argument("--compare-qwen", action="store_true")
+    parser.add_argument("--save-model", action="store_true")
     parser.add_argument("--random-state", type=int, default=42)
     parser.add_argument("--min-rows", type=int, default=20)
     parser.add_argument(
@@ -344,28 +358,14 @@ def main() -> int:
     if args.export_candidates:
         path = export_candidates(args.export_candidates)
         print(f"Identity matching candidates exported: {path}")
-        print("Fill the label column with 1 for same person and 0 for different person, then train.")
+        print("Fill label, split, origin and both person IDs. See docs/coursework_ai_plan.md.")
         return 0
 
-    report = train(args)
-    print("Identity matcher training completed.")
-    print(f"Model: {IDENTITY_MODEL_PATH}")
-    print(f"Report: {IDENTITY_REPORT_PATH}")
-    print(f"Decision threshold: {report['decision_threshold']:.2f}")
-    print(f"Accuracy@threshold: {report['accuracy_at_threshold']:.4f}")
-    print(f"ROC-AUC: {report['roc_auc']:.4f}")
-    print(f"Precision (same_person): {report['precision_same_person']:.4f}")
-    print(f"Recall    (same_person): {report['recall_same_person']:.4f}")
-    print(f"F1        (same_person): {report['f1_same_person']:.4f}")
-    if "cross_validation" in report:
-        cv = report["cross_validation"]
-        print(
-            f"Cross-val ROC-AUC: {cv['roc_auc_mean']:.4f} ± {cv['roc_auc_std']:.4f}  "
-            f"F1: {cv['f1_mean']:.4f} ± {cv['f1_std']:.4f}"
-        )
-    print("Class distribution:")
-    for label, count in sorted(report["class_distribution"].items()):
-        print(f"  {label}: {count}")
+    try:
+        report = train(args)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 if __name__ == "__main__":

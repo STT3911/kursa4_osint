@@ -5,17 +5,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import database
-
-SHERLOCK_OUTPUT_DIR = database.RUNTIME_DIR / "sherlock_output"
 
 _USERNAME_RE = re.compile(r"^[\w\-\.]{1,64}$")
 
 def _sanitize_username(username: str) -> str:
     username = (username or "").strip().lstrip("@")
-    if not _USERNAME_RE.match(username):
+    if not _USERNAME_RE.fullmatch(username) or username.startswith(("-", ".")):
         raise ValueError(f"Invalid username format: {username!r}")
     return username
 
@@ -54,13 +53,16 @@ _MAX_CSV_ROWS = 5_000
 
 def _parse_csv_output(csv_path: Path, username: str) -> list[dict[str, str]]:
     if csv_path.stat().st_size > _MAX_CSV_BYTES:
-        return []
+        raise ValueError("Sherlock CSV exceeds size limit")
     accounts: list[dict[str, str]] = []
-    with csv_path.open("r", newline="", encoding="utf-8", errors="replace") as file_obj:
-        reader = csv.DictReader(file_obj)
+    with csv_path.open("r", newline="", encoding="utf-8-sig") as file_obj:
+        reader = csv.DictReader(file_obj, strict=True)
+        fields = {str(name).lower() for name in reader.fieldnames or []}
+        if not fields.intersection({"url_user", "url", "profile_url", "user_url"}):
+            raise ValueError("Unexpected Sherlock CSV header")
         for _row_idx, row in enumerate(reader):
             if _row_idx >= _MAX_CSV_ROWS:
-                break
+                raise ValueError("Sherlock CSV exceeds row limit")
             lowered = {str(key).lower(): value for key, value in row.items()}
             site_name = (
                 lowered.get("site")
@@ -77,6 +79,9 @@ def _parse_csv_output(csv_path: Path, username: str) -> list[dict[str, str]]:
                 or lowered.get("user_url")
                 or ""
             )
+            nick = lowered.get("username") or username
+            if nick.casefold() != username.casefold():
+                raise ValueError("Sherlock returned another username")
             status = (lowered.get("exists") or lowered.get("status") or "").lower()
             if status and status not in {"true", "found", "claimed", "yes"}:
                 continue
@@ -90,99 +95,35 @@ def _parse_csv_output(csv_path: Path, username: str) -> list[dict[str, str]]:
                 )
     return accounts
 
-def _parse_stdout(stdout_text: str, username: str) -> list[dict[str, str]]:
-    accounts: list[dict[str, str]] = []
-    pattern = re.compile(
-        r"^(?:\[\+\]\s*)?(?P<site>[^:]+):\s*(?P<url>https?://\S+)$",
-        re.IGNORECASE,
-    )
-    for raw_line in stdout_text.splitlines():
-        line = raw_line.strip()
-        if not line or "http" not in line:
-            continue
-        match = pattern.match(line)
-        if not match:
-            continue
-        accounts.append(
-            {
-                "site_name": match.group("site").strip(),
-                "profile_url": match.group("url").strip(),
-                "username": username,
-            }
-        )
-    return accounts
-
 def run_sherlock(username: str, timeout: int = 150) -> list[dict[str, str]]:
     command = find_sherlock_command()
     if command is None:
-        raise RuntimeError(
-            "Sherlock CLI is not installed. Install 'sherlock-project' before running enrichment."
-        )
-
+        raise RuntimeError("Sherlock CLI is not installed.")
     username = _sanitize_username(username)
 
-    SHERLOCK_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    temp_output_path = SHERLOCK_OUTPUT_DIR / f"{username}.csv"
-
-    base_flags = [
-        "--csv",
-        "--folderoutput",
-        str(SHERLOCK_OUTPUT_DIR),
-        "--print-found",
-        "--no-color",
-        "--timeout",
-        "5",
-    ]
-    if _sherlock_supports_local():
-        base_flags = ["--local"] + base_flags
-
-    try:
-        if temp_output_path.exists():
-            temp_output_path.unlink()
-
+    with tempfile.TemporaryDirectory(prefix="osint-sherlock-") as outdir:
+        report = Path(outdir) / f"{username}.csv"
+        flags = ["--csv", "--folderoutput", outdir, "--print-found",
+                 "--no-color", "--timeout", "5"]
+        use_local = _sherlock_supports_local()
         process = subprocess.run(
-            command + base_flags + [username],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=".",
-            timeout=timeout,
-            check=False,
+            command + (["--local"] if use_local else []) + flags + [username],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False,
         )
-
-        if process.returncode == 2:
-            flags_no_local = [f for f in base_flags if f != "--local"]
-            if temp_output_path.exists():
-                temp_output_path.unlink()
+        if use_local and process.returncode == 2:
+            report.unlink(missing_ok=True)
             process = subprocess.run(
-                command + flags_no_local + [username],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=".",
-                timeout=timeout,
-                check=False,
+                command + flags + [username],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout, check=False,
             )
+        if process.returncode != 0:
+            raise RuntimeError(f"Sherlock завершился с кодом {process.returncode}")
+        if not report.is_file():
+            raise RuntimeError("Sherlock не создал CSV для текущего запроса")
+        return _parse_csv_output(report, username)
 
-        accounts: list[dict[str, str]] = []
-        if temp_output_path.exists():
-            accounts = _parse_csv_output(temp_output_path, username)
-        if not accounts:
-            accounts = _parse_stdout(process.stdout, username)
-
-        if process.returncode not in (0, 1):
-            stderr = process.stderr.strip() or process.stdout.strip()
-            raise RuntimeError(stderr or f"Sherlock exited with code {process.returncode}")
-
-        return accounts
-    finally:
-        try:
-            if temp_output_path.exists():
-                temp_output_path.unlink()
-        except OSError:
-            pass
 
 def process_username_check(user_id: int, username: str, timeout: int = 150) -> dict:
     username = (username or "").strip().lstrip("@")
@@ -190,20 +131,25 @@ def process_username_check(user_id: int, username: str, timeout: int = 150) -> d
         database.mark_username_skipped(user_id, username)
         return {"status": "skipped", "found_count": 0, "message": "Username is empty"}
 
+    run_id = None
     try:
+        run_id = database.start_source_run(user_id, username, "sherlock")
         accounts = run_sherlock(username=username, timeout=timeout)
         found_count = database.save_social_accounts(user_id, username, accounts)
-        database.mark_username_done(user_id, username, found_count)
         return {
             "status": "done",
             "found_count": found_count,
             "message": f"Sherlock found {found_count} accounts for @{username}",
         }
+    except database.StaleUsernameCheck as exc:
+        return {"status": "stale", "found_count": 0, "message": str(exc)}
     except subprocess.TimeoutExpired:
         err = "Sherlock timed out"
-        database.mark_username_error(user_id, username, err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "sherlock", run_id, err)
         return {"status": "timeout", "found_count": 0, "message": err}
     except Exception as exc:
         err = f"Sherlock check failed ({type(exc).__name__}): {exc}"
-        database.mark_username_error(user_id, username, err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "sherlock", run_id, err)
         return {"status": "error", "found_count": 0, "message": err}

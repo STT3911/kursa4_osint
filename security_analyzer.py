@@ -356,14 +356,9 @@ def detect_coordinated_behavior(profiles: list[dict[str, Any]]) -> dict[str, Any
         if len(members) >= 3
     ][:10]
 
-    if bot_ratio > 0.40:
-        verdict = "высокая вероятность скоординированной сети ботов"
-    elif bot_ratio > 0.20:
-        verdict = "умеренный уровень подозрительных аккаунтов"
-    elif prefix_families and prefix_families[0]["count"] >= 5:
-        verdict = "обнаружены семейства схожих username — возможна координация"
-    else:
-        verdict = "признаков скоординированного поведения не обнаружено"
+    verdict = f"Под заданные шаблоны ников подходят {len(bot_users)} из {total} профилей."
+    if prefix_families:
+        verdict += f" Групп с общим префиксом: {len(prefix_families)}."
 
     return {
         "bot_username_count": len(bot_users),
@@ -444,7 +439,7 @@ def export_security_report(profiles: list[dict[str, Any]], path: Path | None = N
 OPSEC (Operational Security) — балл оценивает уровень оперативной безопасности:
 высокий балл = минимальный цифровой след + использование privacy-инструментов.
 
-## Скоординированное поведение
+## Совпадения шаблонов ников
 
 {coord_lines}
 

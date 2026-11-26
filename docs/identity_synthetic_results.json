@@ -1,0 +1,131 @@
+{
+  "sklearn_version": "1.7.2",
+  "data_sha256": "882cf66351b21758b3c265aac4ac1eceda3ed41d39435241270d3f1175a5eb26",
+  "synthetic_only": true,
+  "classifier": "LogisticRegression",
+  "feature_names": [
+    "username_similarity",
+    "username_exact",
+    "username_contains",
+    "username_length_quality",
+    "name_similarity",
+    "bio_url_overlap",
+    "professional_site_weight",
+    "source_weight",
+    "url_depth_quality",
+    "collision_risk",
+    "site_collision_risk",
+    "url_is_search_result"
+  ],
+  "rows_total": 23,
+  "random_state": 42,
+  "split_sizes_known": {
+    "train": 12,
+    "validation": 6,
+    "test": 4
+  },
+  "class_distribution": {
+    "1": 11,
+    "0": 11
+  },
+  "threshold_from_validation": 0.35,
+  "methods": {
+    "rules": {
+      "test_pairs": 5,
+      "known_labels": 4,
+      "unknown_labels": 1,
+      "refusals_known": 0,
+      "refusals_unknown": 0,
+      "coverage_known": 1.0,
+      "tp": 2,
+      "fp": 2,
+      "tn": 0,
+      "fn": 0,
+      "false_match_rate": 1.0,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6667
+    },
+    "trained": {
+      "test_pairs": 5,
+      "known_labels": 4,
+      "unknown_labels": 1,
+      "refusals_known": 0,
+      "refusals_unknown": 0,
+      "coverage_known": 1.0,
+      "tp": 2,
+      "fp": 1,
+      "tn": 1,
+      "fn": 0,
+      "false_match_rate": 0.5,
+      "precision": 0.6667,
+      "recall": 1.0,
+      "f1": 0.8
+    },
+    "qwen": {
+      "test_pairs": 5,
+      "known_labels": 4,
+      "unknown_labels": 1,
+      "refusals_known": 1,
+      "refusals_unknown": 1,
+      "coverage_known": 0.75,
+      "tp": 2,
+      "fp": 0,
+      "tn": 2,
+      "fn": 0,
+      "false_match_rate": 0.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "errors": 0,
+      "model": "qwen3-8b",
+      "prompt_version": 4,
+      "first_pair_seconds": 48.61,
+      "subsequent_pair_seconds": [
+        14.18,
+        16.282,
+        17.588,
+        12.644
+      ],
+      "runtime_by_pair": [
+        {
+          "load_seconds": 29.398,
+          "generation_seconds": 19.149,
+          "input_tokens": 759,
+          "peak_cuda_allocated_bytes": 6795910144
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 14.155,
+          "input_tokens": 732,
+          "peak_cuda_allocated_bytes": 6773344256
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 16.243,
+          "input_tokens": 759,
+          "peak_cuda_allocated_bytes": 6791996928
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 17.546,
+          "input_tokens": 736,
+          "peak_cuda_allocated_bytes": 6775158784
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 12.613,
+          "input_tokens": 719,
+          "peak_cuda_allocated_bytes": 6763396608
+        }
+      ],
+      "errors_comparison": {
+        "qwen_corrected_rules": [
+          4
+        ],
+        "rules_corrected_qwen": []
+      }
+    }
+  },
+  "trained_roc_auc": 0.5
+}

@@ -11,6 +11,8 @@ import streamlit as st
 
 import database
 from maigret_integration import is_maigret_available, process_maigret_check
+from spiderfoot_integration import is_spiderfoot_available, process_spiderfoot_check
+from local_identity_review import process_qwen_review, format_review as format_model_review
 from nlp_search_engine import NLPSearchEngine
 from sherlock_integration import is_sherlock_available, process_username_check
 from telegram_service import TelegramCollector
@@ -218,7 +220,7 @@ def format_exposure(value: str) -> str:
     return mapping.get(value or "", value or "-")
 
 def format_confidence(value: str) -> str:
-    mapping = {"probable": "вероятно", "weak": "слабое совпадение", "unverified": "не подтверждено"}
+    mapping = {"probable": "высокий балл сходства", "weak": "средний балл сходства", "unverified": "низкий балл сходства"}
     return mapping.get(value or "", value or "-")
 
 def format_review(value: str) -> str:
@@ -249,27 +251,14 @@ def local_photo_path(photo_path: str) -> str | None:
     return str(absolute)
 
 def build_osint_breakdown(profile: dict[str, Any]) -> list[str]:
-    username_points = 15 if profile.get("username") else 0
-    bio_points = 20 if profile.get("bio") else 0
-    photo_points = 10 if profile.get("has_photo") else 0
     bio_length = int(profile.get("bio_length") or 0)
-    if bio_length >= 120:
-        bio_depth_points = 15
-    elif bio_length >= 40:
-        bio_depth_points = 10
-    elif bio_length > 0:
-        bio_depth_points = 5
-    else:
-        bio_depth_points = 0
-    group_points = min(int(profile.get("group_count") or 0) * 10, 25)
-    social_points = min(int(profile.get("site_count") or 0) * 15, 30)
     return [
-        f"Username найден: +{username_points}",
-        f"Bio заполнено: +{bio_points}",
-        f"Информативность bio ({bio_length} символов): +{bio_depth_points}",
-        f"Аватар сохранен: +{photo_points}",
-        f"Связи с Telegram-группами ({profile.get('group_count', 0)}): +{group_points}",
-        f"Внешние аккаунты Sherlock/Snoop/Maigret ({profile.get('site_count', 0)}): +{social_points}",
+        f"Username найден: +{profile.get('username_points', 0)}",
+        f"Bio заполнено: +{profile.get('bio_points', 0)}",
+        f"Информативность bio ({bio_length} символов): +{profile.get('bio_depth_points', 0)}",
+        f"Аватар сохранен: +{profile.get('photo_points', 0)}",
+        f"Связи с Telegram-группами ({profile.get('group_count', 0)}): +{profile.get('group_points', 0)}",
+        f"Площадки ({profile.get('site_count', 0)}): +{profile.get('social_points', 0)}",
         f"Итог: {profile.get('osint_score', 0)}/100, уровень: {format_exposure(str(profile.get('exposure_level') or ''))}",
     ]
 
@@ -301,11 +290,6 @@ def load_profile_index(limit: int = 5000) -> list[dict[str, Any]]:
 def load_profile_card(user_id: int) -> dict[str, Any]:
     database.init_db()
     return database.get_profile_card(user_id)
-
-@st.cache_data
-def load_latest_sherlock_log(user_id: int) -> dict[str, Any] | None:
-    database.init_db()
-    return database.get_latest_sherlock_log(user_id)
 
 def render_hero() -> None:
     st.markdown(
@@ -394,7 +378,6 @@ def render_sidebar() -> str:
         selected_page = st.radio(
             "Раздел",
             PAGE_OPTIONS,
-            index=PAGE_OPTIONS.index(st.session_state["nav_page"]),
             key="nav_page",
         )
         st.markdown("---")
@@ -496,7 +479,7 @@ def render_main_page() -> None:
                     unsafe_allow_html=True,
                 )
                 st.caption(
-                    f"OSINT: {row.get('osint_score', 0)} | групп: {row.get('group_count', 0)} | внешних аккаунтов: {row.get('site_count', 0)}"
+                    f"OSINT: {row.get('osint_score', 0)} | групп: {row.get('group_count', 0)} | внешних аккаунтов: {row.get('account_count', 0)}"
                 )
             with meta_cols[1]:
                 if st.button("Открыть профиль", key=f"home-open-{row['user_id']}"):
@@ -522,6 +505,7 @@ def render_collection_page() -> None:
     log_placeholder = st.empty()
     progress_placeholder = st.empty()
 
+    st.caption("Для первого входа откройте Tkinter и используйте то же имя сессии.")
     if submit:
         collector = TelegramCollector(api_id=api_id, api_hash=api_hash, session_name=session_name)
         logs: list[str] = []
@@ -612,7 +596,6 @@ def render_osint_page() -> None:
                 "Уровень": format_exposure(str(row.get("exposure_level") or "")),
                 "Группы": row.get("group_count", 0),
                 "Сайты": row.get("site_count", 0),
-                "Макс. confidence": row.get("max_confidence_score", 0),
             }
         )
     st.dataframe(pd.DataFrame(rating_rows), use_container_width=True, hide_index=True)
@@ -757,8 +740,7 @@ def render_search_page() -> None:
         with upper[0]:
             st.markdown(f"**{result.get('first_name') or 'Пользователь'}**  \n{username}")
             st.markdown(
-                exposure_badge(str(result.get("exposure_level") or ""))
-                + confidence_badge("probable" if int(result.get("max_confidence_score") or 0) >= 70 else "weak" if int(result.get("max_confidence_score") or 0) >= 40 else "unverified"),
+                exposure_badge(str(result.get("exposure_level") or "")),
                 unsafe_allow_html=True,
             )
             st.caption(
@@ -802,7 +784,6 @@ def render_profile_page() -> None:
 
     data = load_profile_card(int(selected_user_id))
     profile = data["profile"]
-    latest_log = load_latest_sherlock_log(int(selected_user_id))
 
     top_cols = st.columns([1.1, 2.2])
     with top_cols[0]:
@@ -818,7 +799,7 @@ def render_profile_page() -> None:
         st.markdown(exposure_badge(str(profile.get("exposure_level") or "")), unsafe_allow_html=True)
         st.caption(
             f"OSINT-балл: {profile.get('osint_score', 0)} | групп: {profile.get('group_count', 0)} | "
-            f"внешних аккаунтов: {profile.get('site_count', 0)} | max confidence: {profile.get('max_confidence_score', 0)}"
+            f"внешних аккаунтов: {profile.get('account_count', 0)}"
         )
         st.write(profile.get("bio") or "Bio отсутствует.")
         if profile.get("username"):
@@ -848,6 +829,23 @@ def render_profile_page() -> None:
         else:
             st.warning("У этого профиля нет username, поэтому внешние проверки не запускаются.")
 
+    review_cols = st.columns(2)
+    if review_cols[0].button("Проверить через SpiderFoot", key=f"sf-{selected_user_id}",
+                             disabled=not profile.get("username") or not is_spiderfoot_available()):
+        with st.spinner("SpiderFoot ищет аккаунты-кандидаты..."):
+            result = process_spiderfoot_check(int(selected_user_id), str(profile["username"]))
+            invalidate_views()
+            st.session_state["enrichment_flash"] = result
+        st.rerun()
+    if review_cols[1].button("Сопоставить профили", key=f"qwen-{selected_user_id}"):
+        with st.spinner("Локальная модель анализирует данные профилей..."):
+            result = process_qwen_review(int(selected_user_id))
+            invalidate_views()
+            st.session_state["enrichment_flash"] = result
+        st.rerun()
+    st.caption("Локальная модель: текстовый разбор без калиброванной вероятности; "
+               "автоматическое получение данных пока поддерживается для GitHub.")
+
     groups_text = ", ".join(item["group_name"] for item in data["groups"]) or "Нет групп"
     st.markdown("### Telegram-присутствие")
     st.write(f"Чаты: {groups_text}")
@@ -872,9 +870,11 @@ def render_profile_page() -> None:
             + review_badge(str(account.get("review_status") or "")),
             unsafe_allow_html=True,
         )
-        st.caption(
-            f"Confidence score: {account.get('confidence_score', 0)} | Источник: {account.get('source', '')} | Проверено: {account.get('checked_at', '')}"
-        )
+        st.caption(f"Балл сходства {account['confidence_score']} из 100")
+        for found in account["discoveries"]:
+            st.caption(f"{found['source']} · {found['checked_at']} · {found['profile_url']}")
+        if account.get("qwen_review"):
+            st.text(format_model_review(account["qwen_review"]))
         if account.get("match_reasons"):
             st.write(f"Причины совпадения: {account['match_reasons']}")
         if account.get("review_note"):
@@ -895,15 +895,14 @@ def render_profile_page() -> None:
             st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
-    st.markdown("### Последний лог Sherlock")
-    if latest_log and latest_log.get("log_path"):
-        with st.expander("Открыть лог"):
-            st.caption(
-                f"Статус: {latest_log.get('status')} | partial={bool(latest_log.get('is_partial'))} | найдено={latest_log.get('found_count', 0)}"
-            )
-            st.code(database.read_sherlock_log(str(latest_log["log_path"])) or "Лог пуст.", language="text")
+    st.markdown("### Последняя проверка Sherlock")
+    if profile.get("sherlock_status"):
+        st.caption(f"{profile['sherlock_status']} · {profile['sherlock_checked_at']} · "
+                   f"найдено {profile['sherlock_found_count']}")
+        if profile.get("sherlock_error_text"):
+            st.text(profile["sherlock_error_text"])
     else:
-        st.info("Лог Sherlock для этого профиля пока отсутствует.")
+        st.info("Sherlock ещё не проверял этот профиль.")
 
 def render_exports_page() -> None:
     st.markdown("## Экспорт и отчеты")

@@ -6,11 +6,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+from config import env_first
 
 import database
 
-SNOOP_SOURCE_DIR = Path("tools") / "snoop"
+SNOOP_SOURCE_DIR = Path(__file__).resolve().parent / "tools" / "snoop"
 
 _USERNAME_RE = re.compile(r"^[\w\-\.]{1,64}$")
 _MAX_CSV_BYTES = 8 * 1024 * 1024
@@ -18,7 +21,7 @@ _MAX_CSV_ROWS = 5_000
 
 def _sanitize_username(username: str) -> str:
     username = (username or "").strip().lstrip("@")
-    if not _USERNAME_RE.match(username):
+    if not _USERNAME_RE.fullmatch(username) or username.startswith(("-", ".")):
         raise ValueError(f"Invalid username format: {username!r}")
     return username
 
@@ -28,7 +31,7 @@ STATUS_COLUMN = "\u0441\u0442\u0430\u0442\u0443\u0441"
 FOUND_STATUS = "\u043d\u0430\u0439\u0434\u0435\u043d"
 
 def find_snoop_command() -> tuple[list[str], Path] | None:
-    env_dir = os.getenv("SNOOP_DIR", "").strip()
+    env_dir = env_first("SNOOP_DIR")
     candidates: list[Path] = []
     if env_dir:
         candidates.append(Path(env_dir) / "snoop.py")
@@ -37,11 +40,6 @@ def find_snoop_command() -> tuple[list[str], Path] | None:
     for candidate in candidates:
         if candidate.exists():
             return [sys.executable, str(candidate.resolve())], candidate.resolve().parent
-
-    for binary_name in ("snoop_cli", "snoop_cli.exe"):
-        binary = shutil.which(binary_name)
-        if binary:
-            return [binary], Path(binary).resolve().parent
 
     return None
 
@@ -70,16 +68,19 @@ def _is_found_status(value: str) -> bool:
 
 def parse_snoop_csv(csv_path: Path, username: str) -> list[dict[str, str]]:
     if csv_path.stat().st_size > _MAX_CSV_BYTES:
-        return []
+        raise ValueError("Snoop CSV exceeds size limit")
     accounts: list[dict[str, str]] = []
-    with csv_path.open("r", newline="", encoding="utf-8-sig", errors="replace") as file_obj:
+    with csv_path.open("r", newline="", encoding="utf-8-sig") as file_obj:
         sample = file_obj.read(4096)
         file_obj.seek(0)
         delimiter = ";" if sample.count(";") >= sample.count(",") else ","
-        reader = csv.DictReader(file_obj, delimiter=delimiter)
+        reader = csv.DictReader(file_obj, delimiter=delimiter, strict=True)
+        fields = {_normal_key(key) for key in reader.fieldnames or []}
+        if not fields.intersection({PROFILE_URL_COLUMN, "url_username", "url_user", "profile_url", "url"}):
+            raise ValueError("Unexpected Snoop CSV header")
         for _row_idx, row in enumerate(reader):
             if _row_idx >= _MAX_CSV_ROWS:
-                break
+                raise ValueError("Snoop CSV exceeds row limit")
             site_name = _get_first(row, (RESOURCE_COLUMN, "resource", "site", "name"))
             profile_url = _get_first(
                 row,
@@ -105,66 +106,40 @@ def parse_snoop_csv(csv_path: Path, username: str) -> list[dict[str, str]]:
             )
     return accounts
 
-def _candidate_csv_paths(workdir: Path, username: str) -> list[Path]:
-    csv_dir = workdir / "results" / "nicknames" / "csv"
-    safe_names = {
-        username,
-        username.replace(" ", "_"),
-        username.replace("@", ""),
-    }
-    paths = [csv_dir / f"{name}.csv" for name in safe_names if name]
-    if csv_dir.exists():
-        paths.extend(sorted(csv_dir.glob("*.csv"), key=lambda path: path.stat().st_mtime, reverse=True))
-    return paths
-
 def run_snoop(username: str, timeout: int = 90) -> list[dict[str, str]]:
+    username = _sanitize_username(username)
     resolved = find_snoop_command()
     if resolved is None:
-        raise RuntimeError(
-            "Snoop is not installed. Clone https://github.com/snooppr/snoop to tools/snoop "
-            "or set SNOOP_DIR."
-        )
+        raise RuntimeError("Укажите SNOOP_DIR с исходной версией Snoop и файлом snoop.py")
 
-    command, workdir = resolved
-    username = _sanitize_username(username)
-    if not username:
-        return []
-
-    before = {path.resolve() for path in _candidate_csv_paths(workdir, username) if path.exists()}
+    command, source_dir = resolved
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")
-    process = subprocess.run(
-        command + ["--no-func", "--found-print", "--time-out", "6", username],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        cwd=str(workdir),
-        env=env,
-        timeout=timeout,
-        check=False,
-    )
+    # The source edition writes to cwd/results. Only stage upstream resources,
+    # never an existing results directory.
+    with tempfile.TemporaryDirectory(prefix="osint-snoop-") as run_dir:
+        workspace = Path(run_dir)
+        for item in source_dir.iterdir():
+            if item.is_file() and (
+                item.name in {"BDdemo", "BDflag", "BDfull"}
+                or item.suffix in {".db", ".json", ".txt", ".csv", ".srz"}
+            ):
+                shutil.copy2(item, workspace / item.name)
+        if (source_dir / "web").is_dir():
+            shutil.copytree(source_dir / "web", workspace / "web")
+        process = subprocess.run(
+            command + ["--no-func", "--found-print", "--time-out", "6", "--", username],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            cwd=run_dir, env=env, timeout=timeout, check=False,
+        )
+        if process.returncode != 0:
+            raise RuntimeError(f"Snoop exited with code {process.returncode}")
+        report = workspace / "results" / "nicknames" / "csv" / f"{username}.csv"
+        if not report.is_file():
+            raise RuntimeError("Snoop не создал CSV для текущего запроса")
+        return parse_snoop_csv(report, username)
 
-    csv_candidates = [
-        path
-        for path in _candidate_csv_paths(workdir, username)
-        if path.exists() and path.resolve() not in before
-    ]
-    if not csv_candidates:
-        csv_candidates = [path for path in _candidate_csv_paths(workdir, username) if path.exists()]
-
-    accounts: list[dict[str, str]] = []
-    for csv_path in csv_candidates[:3]:
-        accounts.extend(parse_snoop_csv(csv_path, username))
-        if accounts:
-            break
-
-    if process.returncode not in (0, 1):
-        stderr = process.stderr.strip() or process.stdout.strip()
-        raise RuntimeError(stderr or f"Snoop exited with code {process.returncode}")
-
-    return accounts
 
 def process_snoop_check(user_id: int, username: str, timeout: int = 90) -> dict:
     username = (username or "").strip().lstrip("@")
@@ -180,24 +155,30 @@ def process_snoop_check(user_id: int, username: str, timeout: int = 90) -> dict:
             "message": "Snoop is not installed; skipped.",
         }
 
+    run_id = None
     try:
+        run_id = database.start_source_run(user_id, username, "snoop")
         accounts = run_snoop(username=username, timeout=timeout)
-        found_count = database.save_social_accounts(user_id, username, accounts, source="snoop")
-        database.mark_enrichment_done(user_id, username, "snoop", found_count)
+        found_count = database.save_social_accounts(user_id, username, accounts, source="snoop", run_id=run_id)
         return {
             "status": "done",
             "found_count": found_count,
             "message": f"Snoop found {found_count} accounts for @{username}",
         }
+    except database.StaleUsernameCheck as exc:
+        return {"status": "stale", "found_count": 0, "message": str(exc)}
     except subprocess.TimeoutExpired:
         err = "Snoop timed out"
-        database.mark_enrichment_error(user_id, username, "snoop", err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "snoop", run_id, err)
         return {"status": "timeout", "found_count": 0, "message": err}
-    except ValueError as exc:
+    except (ValueError, RuntimeError, csv.Error) as exc:
         err = str(exc)
-        database.mark_enrichment_error(user_id, username, "snoop", err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "snoop", run_id, err)
         return {"status": "error", "found_count": 0, "message": err}
     except Exception as exc:
         err = f"Snoop check failed ({type(exc).__name__})"
-        database.mark_enrichment_error(user_id, username, "snoop", err)
+        if run_id is not None:
+            database.fail_source_run(user_id, username, "snoop", run_id, err)
         return {"status": "error", "found_count": 0, "message": err}

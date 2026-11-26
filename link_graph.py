@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from html import escape
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -116,26 +117,12 @@ def build_link_graph(
                                weight=1.0,
                                edge_type=EDGE_GROUP)
 
-    site_members: dict[str, set[int]] = defaultdict(set)
     for row in account_rows:
         uid = int(row["user_id"])
         site = (row.get("site_name") or "").strip().lower()
         if uid in profile_map and site in TRUST_SITES:
-            site_members[site].add(uid)
-
-    for site, members in site_members.items():
-        if len(members) < 2:
-            continue
-        member_list = sorted(members)
-        for i in range(len(member_list)):
-            for j in range(i + 1, len(member_list)):
-                u, v = member_list[i], member_list[j]
-                if G.has_edge(u, v):
-                    d = G[u][v]
-                    if site not in d["sites"]:
-                        d["sites"].append(site)
-                        d["weight"] += 2.0
-                        d["edge_type"] = EDGE_BOTH
+            sites = G.nodes[uid].setdefault("platforms", set())
+            sites.add(site)
 
     INTERACT_WEIGHTS = {"forward": 3.0, "reply": 2.0, "mention": 1.5}
     for row in (interaction_rows or []):
@@ -144,8 +131,13 @@ def build_link_graph(
         if u not in profile_map or v not in profile_map or u == v:
             continue
         w = INTERACT_WEIGHTS.get(row.get("interaction_type", ""), 1.5)
+        evidence = {"kind": row.get("interaction_type", ""),
+                    "group_name": row.get("group_name", ""),
+                    "recorded_at": row.get("recorded_at", ""),
+                    "from_user_id": u, "to_user_id": v}
         if G.has_edge(u, v):
             d = G[u][v]
+            d.setdefault("interactions", []).append(evidence)
             d["weight"] += w
             if d["edge_type"] == EDGE_GROUP:
                 d["edge_type"] = EDGE_GROUP_INTERACT
@@ -153,9 +145,11 @@ def build_link_graph(
             G.add_edge(u, v,
                        groups=[],
                        sites=[],
-                       weight=w,
+                       weight=w, interactions=[evidence],
                        edge_type=EDGE_INTERACT)
 
+    for u, v, edge in G.edges(data=True):
+        edge["sites"] = sorted(G.nodes[u].get("platforms", set()) & G.nodes[v].get("platforms", set()))
     return G
 
 def compute_graph_metrics(G: Any) -> dict[str, Any]:
@@ -245,11 +239,7 @@ def detect_bot_networks(G: Any, metrics: dict[str, Any]) -> list[dict[str, Any]]
             for n in cluster["member_ids"]
             if G.nodes[n].get("is_bot")
         ][:6]
-        verdict = (
-            "высокая вероятность бот-сети"
-            if cluster["bot_ratio"] > 0.60
-            else "подозрительный кластер — возможная координированная активность"
-        )
+        verdict = "В кластере есть несколько ников, подходящих под заданные шаблоны."
         networks.append({
             "cluster_id": cluster["cluster_id"],
             "size": cluster["size"],
@@ -328,7 +318,7 @@ def draw_link_graph(
     ax.set_title(
         f"Граф связей: {subG.number_of_nodes()} профилей, {subG.number_of_edges()} связей\n"
         "Узел:  красный=high  оранжевый=medium  синий=analyst  зелёный=low\n"
-        "Ребро: серый=группа  красный=сайт  фиолетовый=оба  оранжевый=взаимодействие  зелёный=группа+взаим.",
+        "Ребро: серый=группа  оранжевый=взаимодействие  зелёный=группа+взаим.",
         fontsize=8,
     )
     ax.set_axis_off()
@@ -385,9 +375,9 @@ def draw_interactive_graph(
         deg = subG.degree(node_id)
         size = max(10, min(deg * 3, 50))
         title = (
-            f"<b>{label}</b><br>"
+            f"<b>{escape(str(label))}</b><br>"
             f"OSINT: {nd.get('osint_score', 0)}<br>"
-            f"Risk: {risk}<br>"
+            f"Risk: {escape(str(risk))}<br>"
             f"Connections: {deg}"
         )
         net.add_node(
@@ -414,9 +404,13 @@ def draw_interactive_graph(
         sites = ", ".join(data.get("sites", [])[:3])
         title_parts = [ETYPE_LABELS.get(etype, etype)]
         if groups:
-            title_parts.append(f"Группы: {groups}")
+            title_parts.append(f"Группы: {escape(groups)}")
         if sites:
-            title_parts.append(f"Сайты: {sites}")
+            title_parts.append(f"Общие площадки: {escape(sites)}")
+        for observed in data.get("interactions", [])[:10]:
+            title_parts.append(escape(
+                f"{observed['kind']} {observed['from_user_id']} → {observed['to_user_id']} "
+                f"{observed['group_name']} {observed['recorded_at']}".strip()))
         title_parts.append(f"Вес: {weight:.1f}")
         net.add_edge(
             u, v,
@@ -481,38 +475,17 @@ def draw_interactive_graph(
 def get_link_analysis() -> dict[str, Any]:
     database.init_db()
     with database.get_connection() as conn:
-        profiles = [dict(r) for r in conn.execute(
-            "SELECT user_id, first_name, username, bio FROM profiles"
-        ).fetchall()]
-        try:
-            enriched = {
-                int(r["user_id"]): dict(r)
-                for r in conn.execute(
-                    "SELECT p.user_id, "
-                    "COALESCE(s.site_count, 0) AS site_count, "
-                    "COALESCE(s.osint_score, 0) AS osint_score "
-                    "FROM profiles p "
-                    "LEFT JOIN ("
-                    "  SELECT user_id, COUNT(*) AS site_count FROM social_accounts GROUP BY user_id"
-                    ") s ON s.user_id = p.user_id"
-                ).fetchall()
-            }
-            for p in profiles:
-                uid = int(p["user_id"])
-                if uid in enriched:
-                    p["osint_score"] = enriched[uid]["osint_score"]
-        except Exception:
-            pass
+        profiles = [dict(r) for r in conn.execute(database._summary_query()).fetchall()]
 
         group_rows = [dict(r) for r in conn.execute(
             "SELECT user_id, group_name FROM user_groups"
         ).fetchall()]
         account_rows = [dict(r) for r in conn.execute(
-            "SELECT user_id, site_name, profile_url FROM social_accounts"
+            "SELECT DISTINCT user_id, site_name, account_key(profile_url) AS profile_url FROM social_accounts WHERE active"
         ).fetchall()]
         try:
             interaction_rows = [dict(r) for r in conn.execute(
-                "SELECT from_user_id, to_user_id, interaction_type FROM message_interactions"
+                "SELECT from_user_id, to_user_id, interaction_type, group_name, recorded_at FROM message_interactions"
             ).fetchall()]
         except Exception:
             interaction_rows = []

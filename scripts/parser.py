@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import getpass
 import sys
 from pathlib import Path
 
@@ -7,7 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from console_utils import configure_console_output
 from config import env_first, load_env_file
-import database
 from telegram_service import TelegramCollector
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,17 +41,25 @@ def build_parser() -> argparse.ArgumentParser:
         default=env_first("TELEGRAM_SESSION") or "osint_session",
         help="Telethon session name.",
     )
+    parser.add_argument("--authorize", action="store_true", help="Authorize a session without collecting profiles.")
     return parser
 
 def main() -> int:
     configure_console_output()
     args = build_parser().parse_args()
-    database.init_db()
+    async def prompt(field: str) -> str | None:
+        if not sys.stdin.isatty():
+            return None
+        if field == "phone":
+            return input("Номер телефона с кодом страны: ")
+        label = "Код входа из Telegram: " if field == "code" else "Пароль двухэтапной проверки: "
+        return getpass.getpass(label)
 
     collector = TelegramCollector(
         api_id=args.api_id,
         api_hash=args.api_hash,
         session_name=args.session,
+        prompt=prompt if sys.stdin.isatty() else None,
     )
 
     def emit(event: dict) -> None:
@@ -72,7 +80,14 @@ def main() -> int:
         elif event_type == "error":
             print(event.get("message", "Unknown error"), file=sys.stderr)
 
+    async def authorize() -> None:
+        async with collector.session(emit):
+            pass
+
     try:
+        if args.authorize:
+            asyncio.run(authorize())
+            return 0
         asyncio.run(
             collector.collect_group(
                 group_name=args.group,
@@ -80,8 +95,11 @@ def main() -> int:
                 event_callback=emit,
             )
         )
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        return 130
     except Exception as exc:
-        print(f"Parser failed: {exc}", file=sys.stderr)
+        detail = str(exc) if type(exc) in {RuntimeError, ValueError} else type(exc).__name__
+        print(f"Parser failed: {detail}", file=sys.stderr)
         return 1
     return 0
 

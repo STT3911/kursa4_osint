@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from logging.handlers import RotatingFileHandler
 import queue
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 import database
@@ -16,6 +18,8 @@ from matplotlib.figure import Figure
 from nlp_search_engine import NLPSearchEngine
 from link_graph import draw_link_graph, get_link_analysis
 from maigret_integration import is_maigret_available, process_maigret_check
+from spiderfoot_integration import process_spiderfoot_check
+from local_identity_review import MODEL_DISPLAY_NAME, process_qwen_review
 from security_analyzer import export_security_report, get_security_snapshot
 from sherlock_integration import is_sherlock_available, process_username_check
 from snoop_integration import is_snoop_available, process_snoop_check
@@ -48,6 +52,17 @@ class OSINTApp(tk.Tk):
         self.current_profile_id: int | None = None
         self.current_profile_username = ""
         self.collection_thread: threading.Thread | None = None
+        self.collection_cancel = threading.Event()
+        telegram_log = logging.getLogger("telegram_service")
+        if not telegram_log.handlers:
+            try:
+                handler = RotatingFileHandler(Path(__file__).with_name("telegram-collection.log"),
+                                              maxBytes=512_000, backupCount=2, encoding="utf-8")
+                handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+                telegram_log.addHandler(handler)
+                telegram_log.setLevel(logging.INFO)
+            except OSError:
+                pass
         self.osint_profile_cache: dict[str, dict] = {}
 
         self.api_id_var = tk.StringVar(value=env_first("TELEGRAM_API_ID", "TG_API_ID"))
@@ -83,6 +98,9 @@ class OSINTApp(tk.Tk):
         self.link_graph_data: dict | None = None
 
         self._build_ui()
+        if self.profile_classifier.disabled_reason:
+            self._append_log("Классификатор профиля: " + self.profile_classifier.disabled_reason)
+            self._append_log("Для классификации профиля используются правила.")
         self._start_sherlock_worker()
         self._start_snoop_worker()
         self._start_maigret_worker()
@@ -141,6 +159,7 @@ class OSINTApp(tk.Tk):
         button_row.pack(fill="x", pady=(12, 8))
         ttk.Button(button_row, text="Запустить сбор", command=self.start_collection).pack(side="left")
         ttk.Button(button_row, text="Проверить профиль", command=self.start_profile_lookup).pack(side="left", padx=8)
+        ttk.Button(button_row, text="Отменить сбор", command=self.collection_cancel.set).pack(side="left")
         ttk.Button(button_row, text="Экспорт baseline CSV", command=self.export_baseline).pack(side="left", padx=8)
         ttk.Button(button_row, text="Экспорт enriched CSV", command=self.export_enriched).pack(side="left", padx=8)
         ttk.Button(button_row, text="Экспорт OSINT-отчёта", command=self.export_osint_report).pack(side="left", padx=8)
@@ -394,6 +413,13 @@ class OSINTApp(tk.Tk):
             text="Обогатить через Maigret",
             command=self.run_maigret_for_current_profile,
         ).pack(side="left", padx=(8, 0))
+
+        review_buttons = ttk.Frame(top_frame)
+        review_buttons.grid(row=10, column=1, sticky="w", pady=(8, 0))
+        ttk.Button(review_buttons, text="Проверить через SpiderFoot",
+                   command=self.run_spiderfoot_for_current_profile).pack(side="left")
+        ttk.Button(review_buttons, text="Сопоставить профили",
+                   command=self.run_qwen_for_current_profile).pack(side="left", padx=(8, 0))
 
         ttk.Label(self.profile_tab, text="Bio").pack(anchor="w", pady=(16, 4))
         self.bio_box = ScrolledText(self.profile_tab, height=8, wrap="word")
@@ -737,67 +763,84 @@ class OSINTApp(tk.Tk):
             self.event_queue.put({"type": "progress", "stats": database.get_dashboard_stats()})
             self.maigret_queue.task_done()
 
-    def start_collection(self) -> None:
+    def _start_telegram_job(self, operation) -> None:
         if self.collection_thread and self.collection_thread.is_alive():
-            messagebox.showinfo("Сбор уже запущен", "Дождитесь завершения текущего процесса.")
+            messagebox.showinfo("Сбор уже запущен", "Дождитесь завершения или отмените текущую операцию.")
             return
+        self.collection_cancel.clear()
+        credentials = (self.api_id_var.get().strip(), self.api_hash_var.get().strip(),
+                       self.session_var.get().strip())
 
+        async def prompt(field: str) -> str | None:
+            loop = asyncio.get_running_loop()
+            reply = loop.create_future()
+            self.event_queue.put({"type": "telegram_prompt", "field": field,
+                                  "loop": loop, "reply": reply})
+            return await reply
+
+        collector = TelegramCollector(*credentials, prompt=prompt)
+
+        async def run_job() -> None:
+            task = asyncio.create_task(operation(collector))
+            try:
+                while not task.done():
+                    if self.collection_cancel.is_set() or self.shutdown_event.is_set():
+                        task.cancel()
+                        break
+                    await asyncio.wait({task}, timeout=0.2)
+                await task
+            except asyncio.CancelledError:
+                return
+            self.search_engine.invalidate()
+
+        def runner() -> None:
+            try:
+                asyncio.run(run_job())
+            except Exception as exc:
+                message = str(exc) if type(exc) in {ValueError, RuntimeError} else type(exc).__name__
+                self.event_queue.put({"type": "error", "message": message})
+
+        self.collection_thread = threading.Thread(target=runner, daemon=True)
+        self.collection_thread.start()
+
+    def start_collection(self) -> None:
         try:
             limit = int(self.limit_var.get().strip())
         except ValueError:
             messagebox.showerror("Некорректный лимит", "Лимит должен быть числом.")
             return
-
-        collector = TelegramCollector(
-            api_id=self.api_id_var.get().strip(),
-            api_hash=self.api_hash_var.get().strip(),
-            session_name=self.session_var.get().strip(),
-        )
-
-        def runner() -> None:
-            try:
-                asyncio.run(
-                    collector.collect_group(
-                        group_name=self.group_var.get().strip().lstrip("@"),
-                        limit_new_users=limit,
-                        event_callback=self.event_queue.put,
-                    )
-                )
-                self.search_engine.invalidate()
-            except Exception as exc:
-                self.event_queue.put({"type": "error", "message": str(exc)})
-
-        self.collection_thread = threading.Thread(target=runner, daemon=True)
-        self.collection_thread.start()
-        self._append_log("Фоновый поток сбора данных запущен.")
+        group = self.group_var.get().strip().lstrip("@")
+        self._start_telegram_job(lambda collector: collector.collect_group(
+            group, limit, event_callback=self.event_queue.put))
 
     def start_profile_lookup(self) -> None:
         target = self.profile_lookup_var.get().strip()
         if not target:
             messagebox.showinfo("Нет профиля", "Введите @username, ссылку t.me/... или Telegram user id.")
             return
+        self._start_telegram_job(lambda collector: collector.collect_profile(
+            target, event_callback=self.event_queue.put))
 
-        collector = TelegramCollector(
-            api_id=self.api_id_var.get().strip(),
-            api_hash=self.api_hash_var.get().strip(),
-            session_name=self.session_var.get().strip(),
-        )
+    def _answer_telegram_prompt(self, event: dict) -> None:
+        reply = event["reply"]
+        if reply.done():
+            return
+        field = event["field"]
+        label = {"phone": "Номер телефона с кодом страны",
+                 "code": "Код входа из Telegram", "password": "Пароль двухэтапной проверки"}[field]
+        value = simpledialog.askstring("Вход в Telegram", label, parent=self,
+                                      show="*" if field != "phone" else "")
+        loop = event["loop"]
 
-        def runner() -> None:
+        def answer() -> None:
+            if not reply.done():
+                reply.set_result(value)
+
+        if not loop.is_closed():
             try:
-                asyncio.run(
-                    collector.collect_profile(
-                        target=target,
-                        group_name="direct_lookup",
-                        event_callback=self.event_queue.put,
-                    )
-                )
-                self.search_engine.invalidate()
-            except Exception as exc:
-                self.event_queue.put({"type": "error", "message": str(exc)})
-
-        threading.Thread(target=runner, daemon=True).start()
-        self._append_log(f"Запущена realtime-проверка профиля: {target}")
+                loop.call_soon_threadsafe(answer)
+            except RuntimeError:
+                pass  # The operation can finish while the dialog is open.
 
     def export_baseline(self) -> None:
         path = database.export_baseline_csv()
@@ -1071,11 +1114,11 @@ class OSINTApp(tk.Tk):
         social_lines = []
         for account in data["social_accounts"]:
             social_lines.append(
-                "{site}: {url} ({source}, {checked_at}) | same-person {score}% | {verdict} | {reason}".format(
+                "{site}: {url} | Балл сходства {score}/100 | {verdict} | {reason}\n  {discoveries}".format(
                     site=account["site_name"],
                     url=account["profile_url"],
-                    source=account["source"],
-                    checked_at=account["checked_at"],
+                    discoveries=" · ".join(f"{item['source']} {item['checked_at']}"
+                                           for item in account["discoveries"]),
                     score=account.get("same_person_percent", 0),
                     verdict=account.get("identity_verdict", "not_scored"),
                     reason=account.get("identity_explanation", "no identity score"),
@@ -1107,27 +1150,14 @@ class OSINTApp(tk.Tk):
                 start_index = end_position
 
     def _build_osint_breakdown(self, profile: dict) -> str:
-        username_points = 15 if profile["username"] else 0
-        bio_points = 20 if profile["bio"] else 0
-        photo_points = 10 if profile["has_photo"] else 0
-        if profile["bio_length"] >= 120:
-            bio_depth_points = 15
-        elif profile["bio_length"] >= 40:
-            bio_depth_points = 10
-        elif profile["bio_length"] > 0:
-            bio_depth_points = 5
-        else:
-            bio_depth_points = 0
-        group_points = min(int(profile["group_count"]) * 10, 25)
-        social_points = min(int(profile["site_count"]) * 15, 30)
         return "\n".join(
             [
-                f"Username найден: +{username_points}",
-                f"Bio заполнено: +{bio_points}",
-                f"Информативность bio ({profile['bio_length']} символов): +{bio_depth_points}",
-                f"Аватар сохранён: +{photo_points}",
-                f"Связи с Telegram-группами ({profile['group_count']}): +{group_points}",
-                f"Внешние аккаунты OSINT-инструментов ({profile['site_count']}): +{social_points}",
+                f"Username найден: +{profile['username_points']}",
+                f"Bio заполнено: +{profile['bio_points']}",
+                f"Информативность bio ({profile['bio_length']} символов): +{profile['bio_depth_points']}",
+                f"Аватар сохранён: +{profile['photo_points']}",
+                f"Связи с Telegram-группами ({profile['group_count']}): +{profile['group_points']}",
+                f"Площадки ({profile['site_count']}): +{profile['social_points']}",
                 f"Итог: {profile['osint_score']}/100, уровень: {profile['exposure_level']}",
             ]
         )
@@ -1204,9 +1234,41 @@ class OSINTApp(tk.Tk):
 
         threading.Thread(target=runner, daemon=True).start()
 
+    def _run_local_review(self, tool: str) -> None:
+        if self.current_profile_id is None:
+            messagebox.showinfo("Профиль не выбран", "Сначала откройте карточку профиля.")
+            return
+        if getattr(self, "_local_review_busy", False):
+            messagebox.showinfo("Проверка выполняется", "Дождитесь завершения текущей проверки.")
+            return
+        user_id = self.current_profile_id
+        username = self.current_profile_username
+        if tool == "spiderfoot" and not username:
+            messagebox.showinfo("Нет username", "Для SpiderFoot нужен username.")
+            return
+        self._local_review_busy = True
+        tool_label = "SpiderFoot" if tool == "spiderfoot" else MODEL_DISPLAY_NAME
+        self._append_log(f"{tool_label}: запущена проверка профиля {user_id}.")
+
+        def runner() -> None:
+            try:
+                result = (process_spiderfoot_check(user_id, username) if tool == "spiderfoot"
+                          else process_qwen_review(user_id))
+                self.event_queue.put({"type": "local_review_done", "user_id": user_id,
+                                      "message": result["message"]})
+            except Exception as exc:
+                self.event_queue.put({"type": "local_review_done", "user_id": user_id,
+                                      "message": f"{tool_label}: {exc}"})
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    def run_spiderfoot_for_current_profile(self) -> None:
+        self._run_local_review("spiderfoot")
+
+    def run_qwen_for_current_profile(self) -> None:
+        self._run_local_review("qwen")
+
     def _update_avatar(self, photo_path: str, user_id: int | None = None) -> None:
-        if not photo_path and user_id is not None:
-            photo_path = database.find_existing_avatar_path(user_id)
         if not photo_path:
             self.avatar_label.configure(image="", text="Аватар недоступен")
             self.current_avatar = None
@@ -1246,7 +1308,9 @@ class OSINTApp(tk.Tk):
                 break
 
             event_type = event.get("type")
-            if event_type == "log":
+            if event_type == "telegram_prompt":
+                self._answer_telegram_prompt(event)
+            elif event_type == "log":
                 self._append_log(str(event.get("message", "")))
             elif event_type == "progress":
                 self.refresh_dashboard()
@@ -1291,6 +1355,13 @@ class OSINTApp(tk.Tk):
                 self._append_log(str(event.get("message", "")))
                 self.refresh_dashboard()
                 self.show_profile_card(int(event["user_id"]))
+            elif event_type == "local_review_done":
+                self._local_review_busy = False
+                self._append_log(str(event.get("message", "")))
+                self.search_engine.invalidate()
+                self.refresh_dashboard()
+                if self.current_profile_id == int(event["user_id"]):
+                    self.show_profile_card(int(event["user_id"]))
             elif event_type == "manual_enrichment_done":
                 self._append_log(str(event.get("message", "")))
                 self.refresh_dashboard()
@@ -1490,14 +1561,14 @@ class OSINTApp(tk.Tk):
             suspicious_count = sum(1 for c in metrics.get("clusters", []) if c.get("suspicious"))
             lines.append(f"Подозрительных кластеров: {suspicious_count}")
             if bot_networks:
-                lines.append(f"Бот-сетей обнаружено: {len(bot_networks)}")
+                lines.append(f"Кластеров со схожими шаблонами ников: {len(bot_networks)}")
                 for bn in bot_networks[:3]:
                     lines.append(
                         f"  Кластер {bn['cluster_id']}: {bn['size']} узлов, "
                         f"бот-доля={bn['bot_ratio']:.0%} — {bn['verdict']}"
                     )
             else:
-                lines.append("Бот-сетей не обнаружено.")
+                lines.append("Кластеров с заданными шаблонами ников нет.")
             text = "\n".join(lines)
         self.link_stats_box.configure(state="normal")
         self.link_stats_box.delete("1.0", "end")
@@ -1537,7 +1608,7 @@ class OSINTApp(tk.Tk):
             f"Узлов: {metrics.get('nodes', 0)}  "
             f"Рёбер: {metrics.get('edges', 0)}  "
             f"Компонент: {metrics.get('components', 0)}  "
-            f"Бот-сетей: {len(data.get('bot_networks', []))}"
+            f"Кластеров с шаблонами ников: {len(data.get('bot_networks', []))}"
         ))
         ttk.Label(win, textvariable=info_var, justify="left").pack(anchor="w", padx=10, pady=(8, 4))
 
@@ -1565,7 +1636,15 @@ class OSINTApp(tk.Tk):
         path = export_security_report(profiles)
         self._append_log(f"Security-отчёт сохранён: {path}")
 
+    def report_callback_exception(self, exc_type, exc_value, traceback) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            self._on_close()
+            return
+        super().report_callback_exception(exc_type, exc_value, traceback)
+
     def _on_close(self) -> None:
+        if self.shutdown_event.is_set():
+            return
         self.shutdown_event.set()
         self.sherlock_queue.put(None)
         self.snoop_queue.put(None)
@@ -1574,7 +1653,11 @@ class OSINTApp(tk.Tk):
 
 def main() -> int:
     app = OSINTApp()
-    app.mainloop()
+    try:
+        app.mainloop()
+    except KeyboardInterrupt:
+        app._on_close()
+        return 130
     return 0
 
 if __name__ == "__main__":

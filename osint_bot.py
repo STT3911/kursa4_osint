@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable
 
 import database
 from config import env_first
+from telegram_service import TelegramCollector
 from link_graph import (
     build_link_graph,
     compute_graph_metrics,
@@ -45,27 +46,31 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     level=logging.INFO,
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("osint_bot")
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
-def _load_allowed_users() -> set[int]:
-    raw = env_first("OSINT_BOT_ALLOWED_USERS", "OSINT_BOT_ADMINS")
-    ids: set[int] = set()
-    for part in raw.replace(";", ",").split(","):
-        part = part.strip().lstrip("@")
-        if part.isdigit():
-            ids.add(int(part))
-    return ids
+def _allowed_ids(raw: str, *, groups: bool = False) -> set[int]:
+    if not raw.strip():
+        return set()
+    parts = [part.strip() for part in raw.replace(";", ",").split(",")]
+    pattern = r"-[0-9]{1,19}" if groups else r"@?[0-9]{1,19}"
+    if any(not re.fullmatch(pattern, part) or int(part.lstrip("@")) == 0 for part in parts):
+        log.warning("Некорректный список ID. Доступ по этому списку закрыт.")
+        return set()
+    return {int(part.lstrip("@")) for part in parts}
 
-_ALLOWED_USERS: set[int] = _load_allowed_users()
+
+_ALLOWED_USERS = _allowed_ids(env_first("OSINT_BOT_ALLOWED_USERS", "OSINT_BOT_ADMINS"))
+_ALLOWED_CHATS = _allowed_ids(env_first("OSINT_BOT_ALLOWED_CHATS"), groups=True)
+
 
 def _user_is_allowed(update: "Update") -> bool:
+    user = update.effective_user
+    chat = update.effective_chat
+    return bool(user and chat and chat.type == "private" and user.id in _ALLOWED_USERS)
 
-    if not _ALLOWED_USERS:
-        return True
-    user = getattr(update, "effective_user", None)
-    return bool(user and user.id in _ALLOWED_USERS)
 
 def restricted(
     handler: "Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]",
@@ -74,12 +79,7 @@ def restricted(
     @functools.wraps(handler)
     async def wrapper(update: "Update", context: "ContextTypes.DEFAULT_TYPE") -> None:
         if not _user_is_allowed(update):
-            user = getattr(update, "effective_user", None)
-            log.warning(
-                "Отклонён неавторизованный доступ: user_id=%s username=%s",
-                getattr(user, "id", None),
-                getattr(user, "username", None),
-            )
+            log.warning("Отклонён запрос к данным бота")
             if getattr(update, "message", None):
                 await update.message.reply_text(
                     " Доступ запрещён. Обратитесь к владельцу бота."
@@ -169,16 +169,14 @@ async def _fetch_profile_live(username: str) -> str | None:
             return "TELEGRAM_API_ID / TELEGRAM_API_HASH не заданы в .env"
 
         try:
-            from telethon import TelegramClient
             from telethon.errors import FloodWaitError, ChatAdminRequiredError
             from telethon.tl.functions.messages import GetCommonChatsRequest
             from telethon.tl.types import PeerUser
         except ImportError:
             return "telethon не установлен"
 
-        client = TelegramClient("osint_session", int(api_id), api_hash)
-        await client.start()
-        try:
+        collector = TelegramCollector(api_id, api_hash, env_first("TELEGRAM_SESSION") or "osint_session")
+        async with collector.session() as client:
             user = await client.get_entity(username)
             uid = user.id
 
@@ -186,8 +184,8 @@ async def _fetch_profile_live(username: str) -> str | None:
                 user_id=uid,
                 first_name=getattr(user, "first_name", "") or "",
                 username=getattr(user, "username", "") or "",
-                bio=getattr(user, "about", "") or "",
-                photo_path="",
+                bio=None,
+                photo_path=None,
             )
 
             try:
@@ -199,27 +197,8 @@ async def _fetch_profile_live(username: str) -> str | None:
 
             log.info("@%s: найдено %d общих групп", username, len(common_chats))
 
-            if not common_chats:
-                log.info("@%s: общих групп нет — сканирую собственные диалоги сессии", username)
-                try:
-                    from telethon.tl.types import Channel, Chat as TLChat
-                    from telethon.errors import UserNotParticipantError
-                    async for dialog in client.iter_dialogs(limit=50):
-                        entity = dialog.entity
-                        if not isinstance(entity, (Channel, TLChat)):
-                            continue
-                        try:
-                            perms = await client.get_permissions(entity, user)
-                            if perms is not None:
-                                common_chats.append(entity)
-                                log.info("Нашёл @%s в группе %s", username, dialog.name)
-                        except UserNotParticipantError:
-                            pass
-                        except Exception:
-                            pass
-                    log.info("@%s: после сканирования диалогов — %d групп", username, len(common_chats))
-                except Exception as e:
-                    log.warning("Сканирование диалогов не удалось: %s", e)
+            from telethon.utils import get_peer_id
+            common_chats = [chat for chat in common_chats if get_peer_id(chat) in _ALLOWED_CHATS]
 
             for chat in common_chats[:10]:
                 chat_title = getattr(chat, "title", None) or str(chat.id)
@@ -234,8 +213,8 @@ async def _fetch_profile_live(username: str) -> str | None:
                             user_id=member.id,
                             first_name=getattr(member, "first_name", "") or "",
                             username=getattr(member, "username", "") or "",
-                            bio="",
-                            photo_path="",
+                            bio=None,
+                            photo_path=None,
                         )
                         database.link_user_group(member.id, group_label)
                     log.info("Собрана группа %s", group_label)
@@ -276,9 +255,6 @@ async def _fetch_profile_live(username: str) -> str | None:
                 except Exception as e:
                     log.warning("Не удалось просканировать сообщения %s: %s", group_label, e)
 
-        finally:
-            await client.disconnect()
-
         _invalidate_graph_cache()
         return None
     except Exception as exc:
@@ -299,11 +275,11 @@ def _load_graph_data() -> dict[str, Any]:
             "SELECT user_id, group_name FROM user_groups"
         ).fetchall()]
         account_rows = [dict(r) for r in conn.execute(
-            "SELECT user_id, site_name, profile_url FROM social_accounts"
+            "SELECT DISTINCT user_id, site_name, account_key(profile_url) AS profile_url FROM social_accounts WHERE active"
         ).fetchall()]
         try:
             interaction_rows = [dict(r) for r in conn.execute(
-                "SELECT from_user_id, to_user_id, interaction_type FROM message_interactions"
+                "SELECT from_user_id, to_user_id, interaction_type, group_name, recorded_at FROM message_interactions"
             ).fetchall()]
         except Exception:
             interaction_rows = []
@@ -343,7 +319,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Команды:\n"
         "/whois @username — профиль и прямые связи\n"
         "/cluster @username — все участники кластера\n"
-        "/bots — подозрительные бот-сети\n"
+        "/bots — кластеры с шаблонами ников\n"
         "/top — топ центральных узлов\n"
         "/stats — общая статистика графа\n"
         "/graph — визуализация графа (PNG)\n"
@@ -367,7 +343,7 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Кластеров: {m['components']}  Крупнейший: {m['largest_component']}",
         f"Изолированных: {m['isolated_count']}",
         f"Подозрительных кластеров: {suspicious}",
-        f"Бот-сетей: {len(bn)}",
+        f"Кластеров с шаблонами ников: {len(bn)}",
     ]
     if m.get("bridge_nodes"):
         lines.append("Мосты: " + ", ".join(_e(b) for b in m["bridge_nodes"][:5]))
@@ -544,10 +520,10 @@ async def cmd_bots(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     networks = data["bot_networks"]
 
     if not networks:
-        await update.message.reply_text(" Подозрительных бот-сетей не обнаружено.")
+        await update.message.reply_text(" Кластеров с заданными шаблонами ников нет.")
         return
 
-    lines = [f" <b>Обнаружено бот-сетей: {len(networks)}</b>", ""]
+    lines = [f" <b>Кластеров с шаблонами ников: {len(networks)}</b>", ""]
     for i, net in enumerate(networks[:5], 1):
         lines += [
             f"<b>Сеть #{i}</b> (кластер {net['cluster_id']})",
@@ -643,14 +619,16 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
     sender = msg.from_user
     chat = msg.chat
     group_id = chat.id
+    if group_id not in _ALLOWED_CHATS:
+        return
     group_name = chat.username or chat.title or str(group_id)
 
     database.save_profile(
         user_id=sender.id,
         first_name=sender.first_name or "",
         username=sender.username or "",
-        bio="",
-        photo_path="",
+        bio=None,
+        photo_path=None,
     )
     database.link_user_group(sender.id, group_name)
     _invalidate_graph_cache()
@@ -663,8 +641,8 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
                     user_id=fwd_user.id,
                     first_name=fwd_user.first_name or "",
                     username=fwd_user.username or "",
-                    bio="",
-                    photo_path="",
+                    bio=None,
+                    photo_path=None,
                 )
                 database.save_interaction(
                     from_user_id=sender.id,
@@ -683,8 +661,8 @@ async def handle_group_message(update: Update, context: ContextTypes.DEFAULT_TYP
                 user_id=target.id,
                 first_name=target.first_name or "",
                 username=target.username or "",
-                bio="",
-                photo_path="",
+                bio=None,
+                photo_path=None,
             )
             database.save_interaction(
                 from_user_id=sender.id,
@@ -727,13 +705,8 @@ def main() -> None:
         from pathlib import Path
         db_module.DB_PATH = Path(args.db)
 
-    if not _ALLOWED_USERS:
-        log.warning(
-            "OSINT_BOT_ALLOWED_USERS не задан — бот отвечает ВСЕМ пользователям. "
-            "Укажи список Telegram ID в .env, чтобы ограничить доступ."
-        )
-    else:
-        log.info("Доступ к командам разрешён только для: %s", sorted(_ALLOWED_USERS))
+    log.info("Доступ к базе: %d разрешённых операторов в личных чатах", len(_ALLOWED_USERS))
+    log.info("Сбор из групп: %d разрешённых чатов", len(_ALLOWED_CHATS))
 
     log.info("Starting OSINT Graph Bot...")
     asyncio.set_event_loop(asyncio.new_event_loop())
