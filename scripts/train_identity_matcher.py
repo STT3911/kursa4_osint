@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 import hashlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -27,10 +27,7 @@ try:
     from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import (
-        confusion_matrix,
         f1_score,
-        precision_score,
-        recall_score,
         roc_auc_score,
     )
 except ImportError as exc:
@@ -202,25 +199,55 @@ def _find_optimal_threshold(y_validation: list[int], y_prob: list[float]) -> flo
             best_thresh = thresh
     return best_thresh
 
-def decision_metrics(labels: list[int | None], predictions: list[int | None]) -> dict:
-    known = [(label, prediction) for label, prediction in zip(labels, predictions)
-             if label is not None]
-    # Refusals count as no positive decision in the operational metrics.
-    actual = [label for label, _ in known]
-    predicted = [int(prediction == 1) for _, prediction in known]
-    tn, fp, fn, tp = confusion_matrix(actual, predicted, labels=[0, 1]).ravel()
+Outcome = Literal["match", "different", "abstained", "error"]
+
+QWEN_OUTCOMES: dict[str, Outcome] = {
+    "likely_same_person": "match",
+    "unlikely_same_person": "different",
+    "possible_same_person": "abstained",
+    "insufficient_evidence": "abstained",
+}
+
+
+def decision_metrics(labels: list[int | None], outcomes: list[Outcome]) -> dict:
+    counts = Counter(zip(labels, outcomes, strict=True))
+    positive = sum(label == 1 for label in labels)
+    negative = sum(label == 0 for label in labels)
+    unknown = len(labels) - positive - negative
+    known = positive + negative
+
+    tp, fp = counts[1, "match"], counts[0, "match"]
+    tn, fn = counts[0, "different"], counts[1, "different"]
+    abstained = counts[1, "abstained"] + counts[0, "abstained"]
+    errors = counts[1, "error"] + counts[0, "error"]
+
+    def rate(numerator: int, denominator: int) -> float | None:
+        return round(numerator / denominator, 4) if denominator else None
+
     return {
         "test_pairs": len(labels),
-        "known_labels": len(known),
-        "unknown_labels": len(labels) - len(known),
-        "refusals_known": sum(prediction is None for _, prediction in known),
-        "refusals_unknown": sum(label is None and pred is None for label, pred in zip(labels, predictions)),
-        "coverage_known": round(sum(prediction is not None for _, prediction in known) / len(known), 4),
-        "tp": int(tp), "fp": int(fp), "tn": int(tn), "fn": int(fn),
-        "false_match_rate": round(float(fp / (fp + tn)), 4),
-        "precision": round(float(precision_score(actual, predicted, zero_division=0)), 4),
-        "recall": round(float(recall_score(actual, predicted, zero_division=0)), 4),
-        "f1": round(float(f1_score(actual, predicted, zero_division=0)), 4),
+        "known_labels": known,
+        "known_same_person": positive,
+        "known_different_people": negative,
+        "unknown_labels": unknown,
+        "refusals_known": abstained,
+        "refusals_unknown": counts[None, "abstained"],
+        "errors_known": errors,
+        "errors_unknown": counts[None, "error"],
+        "errors": errors + counts[None, "error"],
+        "coverage_known": rate(tp + fp + tn + fn, known),
+        "refusal_rate_known": rate(abstained, known),
+        "error_rate_known": rate(errors, known),
+        "unknown_decisions": {
+            "match": counts[None, "match"],
+            "different": counts[None, "different"],
+        },
+        "tp": tp, "fp": fp, "tn": tn, "fn": fn,
+        # Every labeled pair counts for operational recall and false-match rate.
+        "false_match_rate": rate(fp, negative),
+        "precision": rate(tp, tp + fp),
+        "recall": rate(tp, positive),
+        "f1": rate(2 * tp, positive + tp + fp),
     }
 
 
@@ -279,10 +306,17 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     validation_scores = model.predict_proba(vectors(split["validation"]))[:, 1]
     threshold = _find_optimal_threshold(y_validation, validation_scores)
     test_scores = model.predict_proba(vectors(test))[:, 1]
-    learned = [int(score >= threshold) for score in test_scores]
-    rules = [1 if (score := _rule_score(row["features"])) >= .75 else
-             (None if score >= .55 else 0) for row in test]
+    learned: list[Outcome] = ["match" if score >= threshold else "different" for score in test_scores]
+    rules: list[Outcome] = []
+    for row in test:
+        score = _rule_score(row["features"])
+        rules.append("match" if score >= .75 else "abstained" if score >= .55 else "different")
+    cases = [
+        {"pair": index, "label": label, "rules": rule, "trained": prediction}
+        for index, (label, rule, prediction) in enumerate(zip(y_test, rules, learned, strict=True), 1)
+    ]
     report = {
+        "report_version": 2,
         "sklearn_version": sklearn_version,
         "data_sha256": hashlib.sha256(args.labels.read_bytes()).hexdigest(),
         "synthetic_only": args.synthetic_only,
@@ -293,6 +327,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         "threshold_from_validation": threshold,
         "methods": {"rules": decision_metrics(y_test, rules),
                     "trained": decision_metrics(y_test, learned)},
+        "cases": cases,
         "trained_roc_auc": float(roc_auc_score(
             [label for label in y_test if label is not None],
             [score for label, score in zip(y_test, test_scores) if label is not None])),
@@ -301,29 +336,41 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         import time
         from qwen_identity import PROMPT_VERSION, get_reviewer
         reviewer = get_reviewer()
-        output, errors, seconds, runtime = [], 0, [], []
-        for row in test:
+        output: list[Outcome] = []
+        seconds, runtime = [], []
+        for row, case in zip(test, cases, strict=True):
             start = time.perf_counter()
             try:
                 result = reviewer.review(row["profile"], row["account"])
-                output.append({"likely_same_person": 1, "unlikely_same_person": 0}.get(result["verdict"]))
-                runtime.append(result.get("runtime"))
-            except Exception:
-                output.append(None)
-                errors += 1
-                runtime.append(None)
+                verdict = result["verdict"]
+                outcome = QWEN_OUTCOMES[verdict]
+                measurement = result.get("runtime")
+            except Exception as exc:
+                outcome = "error"
+                measurement = None
+                case["qwen_error_type"] = type(exc).__name__
+            else:
+                case["qwen_verdict"] = verdict
+            case["qwen"] = outcome
+            output.append(outcome)
+            runtime.append(measurement)
             seconds.append(round(time.perf_counter() - start, 3))
+
+        corrections = {"qwen_corrected_rules": [], "rules_corrected_qwen": []}
+        for case in cases:
+            label = case["label"]
+            if label is None or {case["rules"], case["qwen"]} != {"match", "different"}:
+                continue
+            expected = "match" if label == 1 else "different"
+            key = "qwen_corrected_rules" if case["qwen"] == expected else "rules_corrected_qwen"
+            corrections[key].append(case["pair"])
+
         report["methods"]["qwen"] = {
-            **decision_metrics(y_test, output), "errors": errors,
+            **decision_metrics(y_test, output),
             "model": Path(reviewer.model_id).name, "prompt_version": PROMPT_VERSION,
             "first_pair_seconds": seconds[0], "subsequent_pair_seconds": seconds[1:],
             "runtime_by_pair": runtime,
-            "errors_comparison": {
-                "qwen_corrected_rules": [index for index, (label, rule, qwen) in enumerate(zip(y_test, rules, output), 1)
-                                         if label is not None and qwen == label and rule != label],
-                "rules_corrected_qwen": [index for index, (label, rule, qwen) in enumerate(zip(y_test, rules, output), 1)
-                                         if label is not None and rule == label and qwen != label],
-            },
+            "errors_comparison": corrections,
         }
     if not args.synthetic_only and args.save_model:
         MODELS_DIR.mkdir(exist_ok=True)
