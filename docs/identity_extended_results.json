@@ -1,0 +1,212 @@
+{
+  "report_version": 2,
+  "sklearn_version": "1.7.2",
+  "data_sha256": "b2674190f6ce46ade9e353eac73c7030cd790820caa9048ba7a063a6d0896098",
+  "synthetic_only": true,
+  "classifier": "LogisticRegression",
+  "feature_names": [
+    "username_similarity",
+    "username_exact",
+    "username_contains",
+    "username_length_quality",
+    "name_similarity",
+    "bio_url_overlap",
+    "professional_site_weight",
+    "source_weight",
+    "url_depth_quality",
+    "collision_risk",
+    "site_collision_risk",
+    "url_is_search_result"
+  ],
+  "rows_total": 130,
+  "random_state": 42,
+  "split_sizes_known": {
+    "train": 64,
+    "validation": 24,
+    "test": 16
+  },
+  "class_distribution": {
+    "1": 52,
+    "0": 52
+  },
+  "threshold_from_validation": 0.5,
+  "methods": {
+    "rules": {
+      "test_pairs": 20,
+      "known_labels": 16,
+      "known_same_person": 8,
+      "known_different_people": 8,
+      "unknown_labels": 4,
+      "refusals_known": 2,
+      "refusals_unknown": 4,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 0.875,
+      "refusal_rate_known": 0.125,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 0,
+        "different": 0
+      },
+      "tp": 4,
+      "fp": 6,
+      "tn": 2,
+      "fn": 2,
+      "false_match_rate": 0.75,
+      "precision": 0.4,
+      "recall": 0.5,
+      "f1": 0.4444
+    },
+    "trained": {
+      "test_pairs": 20,
+      "known_labels": 16,
+      "known_same_person": 8,
+      "known_different_people": 8,
+      "unknown_labels": 4,
+      "refusals_known": 0,
+      "refusals_unknown": 0,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 1.0,
+      "refusal_rate_known": 0.0,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 2,
+        "different": 2
+      },
+      "tp": 6,
+      "fp": 2,
+      "tn": 6,
+      "fn": 2,
+      "false_match_rate": 0.25,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75
+    }
+  },
+  "cases": [
+    {
+      "pair": 1,
+      "label": 1,
+      "rules": "match",
+      "trained": "match"
+    },
+    {
+      "pair": 2,
+      "label": 0,
+      "rules": "match",
+      "trained": "different"
+    },
+    {
+      "pair": 3,
+      "label": 1,
+      "rules": "match",
+      "trained": "different"
+    },
+    {
+      "pair": 4,
+      "label": 0,
+      "rules": "different",
+      "trained": "different"
+    },
+    {
+      "pair": 5,
+      "label": 1,
+      "rules": "different",
+      "trained": "match"
+    },
+    {
+      "pair": 6,
+      "label": 0,
+      "rules": "match",
+      "trained": "different"
+    },
+    {
+      "pair": 7,
+      "label": 1,
+      "rules": "abstained",
+      "trained": "match"
+    },
+    {
+      "pair": 8,
+      "label": 0,
+      "rules": "match",
+      "trained": "match"
+    },
+    {
+      "pair": 9,
+      "label": null,
+      "rules": "abstained",
+      "trained": "match"
+    },
+    {
+      "pair": 10,
+      "label": null,
+      "rules": "abstained",
+      "trained": "different"
+    },
+    {
+      "pair": 11,
+      "label": 1,
+      "rules": "match",
+      "trained": "match"
+    },
+    {
+      "pair": 12,
+      "label": 0,
+      "rules": "match",
+      "trained": "different"
+    },
+    {
+      "pair": 13,
+      "label": 1,
+      "rules": "match",
+      "trained": "different"
+    },
+    {
+      "pair": 14,
+      "label": 0,
+      "rules": "different",
+      "trained": "different"
+    },
+    {
+      "pair": 15,
+      "label": 1,
+      "rules": "different",
+      "trained": "match"
+    },
+    {
+      "pair": 16,
+      "label": 0,
+      "rules": "match",
+      "trained": "different"
+    },
+    {
+      "pair": 17,
+      "label": 1,
+      "rules": "abstained",
+      "trained": "match"
+    },
+    {
+      "pair": 18,
+      "label": 0,
+      "rules": "match",
+      "trained": "match"
+    },
+    {
+      "pair": 19,
+      "label": null,
+      "rules": "abstained",
+      "trained": "match"
+    },
+    {
+      "pair": 20,
+      "label": null,
+      "rules": "abstained",
+      "trained": "different"
+    }
+  ],
+  "trained_roc_auc": 0.6875
+}

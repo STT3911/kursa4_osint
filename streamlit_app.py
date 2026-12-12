@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,9 @@ from local_identity_review import process_qwen_review, format_review as format_m
 from nlp_search_engine import NLPSearchEngine
 from sherlock_integration import is_sherlock_available, process_username_check
 from telegram_service import TelegramCollector
+from link_graph import get_link_analysis
+from pdf_report import profile_pdf
+from presentation import pdf_download, render_demo, render_experiments, render_graph
 
 PAGE_OPTIONS = [
     "Главная",
@@ -23,13 +27,14 @@ PAGE_OPTIONS = [
     "OSINT-анализ",
     "NLP-поиск",
     "Карточка профиля",
+    "Граф связей",
+    "Эксперименты",
     "Экспорт и отчеты",
 ]
 
 def configure_page() -> None:
     st.set_page_config(
-        page_title="OSINT Dashboard",
-        page_icon="OSINT",
+        page_title="OSINT | Аналитическая панель",
         layout="wide",
         initial_sidebar_state="expanded",
     )
@@ -37,22 +42,23 @@ def configure_page() -> None:
         """
         <style>
             :root {
-                --bg: #080d12;
-                --surface: #101820;
+                --bg: #0b1420;
+                --surface: #142030;
                 --surface-alt: #14212b;
-                --line: #263846;
-                --text: #e7f2f3;
+                --line: #2b3e50;
+                --text: #e9f0f7;
                 --muted: #8fa9b2;
-                --primary: #46f0a7;
+                --primary: #43d9b2;
                 --accent: #47c7ff;
                 --warning: #ffc857;
                 --danger: #ff6b6b;
                 --shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
-                --radius: 8px;
+                --radius: 12px;
             }
             .stApp {
                 background: var(--bg);
                 color: var(--text);
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
             }
             .block-container {
                 padding-top: 1.25rem;
@@ -88,27 +94,15 @@ def configure_page() -> None:
             }
             .hero h1 {
                 margin: 0;
-                font-size: 1.55rem;
-                letter-spacing: 0;
-                font-family: Consolas, "Courier New", monospace;
+                font-size: 1.8rem;
+                letter-spacing: -0.025em;
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
                 color: var(--primary);
             }
             .hero p {
                 margin: 0.4rem 0 0 0;
                 color: var(--muted);
-                font-family: Consolas, "Courier New", monospace;
-            }
-            .hero::before {
-                content: "LIVE LOCAL INSTANCE";
-                position: absolute;
-                right: 1rem;
-                top: 1rem;
-                color: #07110d;
-                background: var(--primary);
-                border-radius: 4px;
-                padding: 0.18rem 0.45rem;
-                font-size: 0.72rem;
-                font-weight: 700;
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
             }
             .metric-card {
                 background: var(--surface);
@@ -121,16 +115,15 @@ def configure_page() -> None:
             .metric-label {
                 color: var(--muted);
                 font-size: 0.78rem;
-                text-transform: uppercase;
                 letter-spacing: 0;
-                font-family: Consolas, "Courier New", monospace;
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
             }
             .metric-value {
                 margin-top: 0.28rem;
                 font-size: 1.8rem;
                 font-weight: 700;
                 color: var(--primary);
-                font-family: Consolas, "Courier New", monospace;
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
             }
             .metric-note {
                 margin-top: 0.2rem;
@@ -144,7 +137,7 @@ def configure_page() -> None:
                 border-radius: var(--radius);
                 padding: 0.9rem 1rem;
                 margin-bottom: 1rem;
-                font-family: Consolas, "Courier New", monospace;
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
             }
             .profile-card {
                 background: var(--surface);
@@ -162,7 +155,7 @@ def configure_page() -> None:
                 font-weight: 600;
                 margin-right: 0.35rem;
                 margin-bottom: 0.35rem;
-                font-family: Consolas, "Courier New", monospace;
+                font-family: Inter, "Segoe UI", Arial, sans-serif;
             }
             .badge-exposure-high, .badge-confidence-probable, .badge-review-confirmed {
                 background: rgba(70, 240, 167, 0.14);
@@ -291,16 +284,15 @@ def load_profile_card(user_id: int) -> dict[str, Any]:
     database.init_db()
     return database.get_profile_card(user_id)
 
-def render_hero() -> None:
+def render_hero(demo: bool = False) -> None:
     st.markdown(
-        """
-        <div class="hero">
-            <h1>&gt; OSINT://TELEGRAM-INTEL</h1>
-            <p>local console · Telegram profiles · Sherlock/Snoop/Maigret enrichment · AI/NLP analysis</p>
-        </div>
-        """,
+        f"""<div class="hero">
+            <h1>OSINT · Аналитическая панель</h1>
+            <p>{'Демонстрационный режим' if demo else 'Локальная рабочая база'}</p>
+        </div>""",
         unsafe_allow_html=True,
     )
+
 
 def render_metric_card(label: str, value: str, note: str) -> None:
     st.markdown(
@@ -381,7 +373,7 @@ def render_sidebar() -> str:
             key="nav_page",
         )
         st.markdown("---")
-        st.caption("Интерфейс Streamlit используется как основная витрина для защиты курсовой.")
+        st.caption("Данные хранятся локально")
         return selected_page
 
 def render_main_page() -> None:
@@ -394,14 +386,14 @@ def render_main_page() -> None:
     with cols[0]:
         render_metric_card("Профили", str(totals.get("profiles", 0)), "Всего профилей в базе")
     with cols[1]:
-        render_metric_card("Bio", str(totals.get("with_bio", 0)), "Профили с описанием")
+        render_metric_card("С описанием", str(totals.get("with_bio", 0)), "Профили с описанием")
     with cols[2]:
         completed_tools = (
             int(stats.get("completed_checks", 0) or 0)
             + int(stats.get("completed_snoop_checks", 0) or 0)
             + int(stats.get("completed_maigret_checks", 0) or 0)
         )
-        render_metric_card("Enrichment", str(completed_tools), "Проверок завершено")
+        render_metric_card("Проверки", str(completed_tools), "Проверок завершено")
     with cols[3]:
         render_metric_card("Внешние аккаунты", str(stats.get("social_accounts", 0)), "Связей с площадками")
 
@@ -448,7 +440,7 @@ def render_main_page() -> None:
         st.plotly_chart(fig, use_container_width=True)
     with chart_cols[2]:
         df = dataframe_from_rows(analytics.get("confidence_levels", []))
-        st.markdown("### Достоверность аккаунтов")
+        st.markdown("### Уровни рейтинга сходства")
         if not df.empty:
             df["label"] = df["label"].map(format_confidence)
             fig = px.pie(
@@ -767,7 +759,7 @@ def render_profile_page() -> None:
         return
 
     default_user_id = int(st.session_state.get("selected_profile_id") or profiles[0]["user_id"])
-    profile_map = {int(row["user_id"]): row for row in profiles}
+    profile_map = {int(row["user_id"]): row for row in profiles[:1000]}
     if default_user_id not in profile_map:
         default_user_id = int(profiles[0]["user_id"])
 
@@ -784,6 +776,8 @@ def render_profile_page() -> None:
 
     data = load_profile_card(int(selected_user_id))
     profile = data["profile"]
+
+    pdf_download("Скачать PDF карточки", profile_pdf, f"profile-{selected_user_id}.pdf", data)
 
     top_cols = st.columns([1.1, 2.2])
     with top_cols[0]:
@@ -931,6 +925,8 @@ def render_exports_page() -> None:
         )
 
         if selected_user_id:
+            pdf_download("Скачать PDF карточки", profile_pdf, f"profile-{selected_user_id}.pdf",
+                         load_profile_card(int(selected_user_id)))
             profile_path = database.export_profile_report_markdown(int(selected_user_id))
             st.download_button(
                 "Скачать отчет по выбранному профилю",
@@ -942,9 +938,19 @@ def render_exports_page() -> None:
             st.info("Выбери профиль, чтобы скачать персональный отчет.")
 
 def main() -> None:
-    database.init_db()
     configure_page()
-    render_hero()
+    demo = "--demo" in sys.argv[1:]
+    render_hero(demo)
+    if demo:
+        with st.sidebar:
+            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты"], key="demo_nav")
+        if selected == "Эксперименты":
+            render_experiments()
+        else:
+            render_demo()
+        return
+
+    database.init_db()
     selected_page = render_sidebar()
 
     if selected_page == "Главная":
@@ -957,8 +963,15 @@ def main() -> None:
         render_search_page()
     elif selected_page == "Карточка профиля":
         render_profile_page()
+    elif selected_page == "Граф связей":
+        st.header("Граф сохранённых связей")
+        data = get_link_analysis()
+        render_graph(data["graph"], key="profile_graph")
+    elif selected_page == "Эксперименты":
+        render_experiments()
     elif selected_page == "Экспорт и отчеты":
         render_exports_page()
+
 
 if __name__ == "__main__":
     main()
