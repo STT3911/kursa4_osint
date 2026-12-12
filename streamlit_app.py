@@ -18,7 +18,9 @@ from nlp_search_engine import NLPSearchEngine
 from sherlock_integration import is_sherlock_available, process_username_check
 from telegram_service import TelegramCollector
 from link_graph import get_link_analysis
-from pdf_report import profile_pdf
+from pdf_report import anonymous_pdf, profile_pdf
+from system_view import render_system, history
+from lab_view import render_lab
 from presentation import pdf_download, render_demo, render_experiments, render_graph
 
 PAGE_OPTIONS = [
@@ -29,6 +31,8 @@ PAGE_OPTIONS = [
     "Карточка профиля",
     "Граф связей",
     "Эксперименты",
+    "Лаборатория моделей",
+    "Диагностика",
     "Экспорт и отчеты",
 ]
 
@@ -213,7 +217,7 @@ def format_exposure(value: str) -> str:
     return mapping.get(value or "", value or "-")
 
 def format_confidence(value: str) -> str:
-    mapping = {"probable": "высокий балл сходства", "weak": "средний балл сходства", "unverified": "низкий балл сходства"}
+    mapping = {"insufficient_evidence": "недостаточно данных", "probable": "высокий балл сходства", "weak": "средний балл сходства", "unverified": "низкий балл сходства"}
     return mapping.get(value or "", value or "-")
 
 def format_review(value: str) -> str:
@@ -422,7 +426,7 @@ def render_main_page() -> None:
             )
             style_console_figure(fig)
             fig.update_layout(coloraxis_showscale=False)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         else:
             st.info("Нет данных по группам.")
     with chart_cols[1]:
@@ -437,7 +441,7 @@ def render_main_page() -> None:
             color_discrete_sequence=["#46f0a7", "#ffc857", "#ff6b6b"],
         )
         style_console_figure(fig, showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     with chart_cols[2]:
         df = dataframe_from_rows(analytics.get("confidence_levels", []))
         st.markdown("### Уровни рейтинга сходства")
@@ -453,7 +457,7 @@ def render_main_page() -> None:
                 labels={"label": "уровень", "count_value": "аккаунты"},
             )
             style_console_figure(fig, showlegend=True)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         else:
             st.info("Сначала выполните Sherlock-проверки.")
 
@@ -590,7 +594,7 @@ def render_osint_page() -> None:
                 "Сайты": row.get("site_count", 0),
             }
         )
-    st.dataframe(pd.DataFrame(rating_rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(rating_rows), width="stretch", hide_index=True)
 
     if filtered_profiles:
         chosen_user_id = st.selectbox(
@@ -610,7 +614,7 @@ def render_osint_page() -> None:
             {},
         )
         action_cols = st.columns(2)
-        if action_cols[0].button("Перейти в карточку профиля", key="osint-open-profile", use_container_width=True):
+        if action_cols[0].button("Перейти в карточку профиля", key="osint-open-profile", width="stretch"):
             open_profile(int(chosen_user_id))
             st.rerun()
         username = str(chosen_profile.get("username") or "").strip()
@@ -618,7 +622,7 @@ def render_osint_page() -> None:
         if action_cols[1].button(
             "Обогатить через Maigret",
             key="osint-maigret-enrich",
-            use_container_width=True,
+            width="stretch",
             disabled=maigret_disabled,
             help="Запускает Maigret по username и сохраняет найденные внешние аккаунты в карточку профиля.",
         ):
@@ -632,12 +636,12 @@ def render_osint_page() -> None:
     table_cols = st.columns(2)
     with table_cols[0]:
         st.markdown("### Telegram-группы")
-        st.dataframe(pd.DataFrame(snapshot["group_stats"]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(snapshot["group_stats"]), width="stretch", hide_index=True)
     with table_cols[1]:
         st.markdown("### Пересечения групп")
         overlap_rows = snapshot["group_overlaps"]
         if overlap_rows:
-            st.dataframe(pd.DataFrame(overlap_rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(overlap_rows), width="stretch", hide_index=True)
         else:
             st.info("На текущем датасете пересечения групп не обнаружены.")
 
@@ -686,7 +690,7 @@ def render_search_page() -> None:
         username_only = st.checkbox("Только с username", value=False)
 
     action_cols = st.columns(2)
-    if action_cols[0].button("Искать", use_container_width=True):
+    if action_cols[0].button("Искать", width="stretch"):
         mode_key = "hybrid" if mode_label == "Гибридный" else "semantic"
         results, summary = run_search(mode_key, query, min_osint, exposure_filter, username_only)
         st.session_state["search_query"] = query
@@ -695,7 +699,7 @@ def render_search_page() -> None:
         st.session_state["search_compare"] = ""
         st.rerun()
 
-    if action_cols[1].button("Сравнить режимы", use_container_width=True):
+    if action_cols[1].button("Сравнить режимы", width="stretch"):
         engine = get_search_engine()
         comparison = engine.compare_search_modes(query, top_k=15)
         base_results, _ = run_search("semantic", query, min_osint, exposure_filter, username_only)
@@ -779,11 +783,14 @@ def render_profile_page() -> None:
 
     pdf_download("Скачать PDF карточки", profile_pdf, f"profile-{selected_user_id}.pdf", data)
 
+    pdf_download("Скачать обезличенную сводку", anonymous_pdf, "summary.pdf", data)
+    with st.expander("История изменений полей и ручных решений"):
+        history(int(selected_user_id))
     top_cols = st.columns([1.1, 2.2])
     with top_cols[0]:
         image_path = local_photo_path(str(profile.get("photo_path") or ""))
         if image_path:
-            st.image(image_path, use_container_width=True)
+            st.image(image_path, width="stretch")
         else:
             st.info("Аватар недоступен")
     with top_cols[1]:
@@ -801,7 +808,7 @@ def render_profile_page() -> None:
             if action_cols[0].button(
                 "Запустить Sherlock",
                 key=f"profile-sherlock-{selected_user_id}",
-                use_container_width=True,
+                width="stretch",
             ):
                 with st.spinner("Выполняется Sherlock-проверка..."):
                     result = process_username_check(int(selected_user_id), str(profile["username"]))
@@ -812,7 +819,7 @@ def render_profile_page() -> None:
             if action_cols[1].button(
                 "Обогатить через Maigret",
                 key=f"profile-maigret-{selected_user_id}",
-                use_container_width=True,
+                width="stretch",
                 disabled=not maigret_available,
                 help="Глубокая проверка username через Maigret с сохранением результатов в таблицу внешних аккаунтов.",
             ):
@@ -864,7 +871,10 @@ def render_profile_page() -> None:
             + review_badge(str(account.get("review_status") or "")),
             unsafe_allow_html=True,
         )
-        st.caption(f"Балл сходства {account['confidence_score']} из 100")
+        if account.get("identity_verdict") == "insufficient_evidence":
+            st.caption("Требуется ручная проверка. Балл скрыт из-за нехватки данных.")
+        else:
+            st.caption(f"Балл сходства {account['confidence_score']} из 100")
         for found in account["discoveries"]:
             st.caption(f"{found['source']} · {found['checked_at']} · {found['profile_url']}")
         if account.get("qwen_review"):
@@ -943,14 +953,23 @@ def main() -> None:
     render_hero(demo)
     if demo:
         with st.sidebar:
-            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты"], key="demo_nav")
-        if selected == "Эксперименты":
+            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты", "Лаборатория моделей", "Диагностика"], key="demo_nav")
+        if selected == "Лаборатория моделей":
+            render_lab()
+        elif selected == "Диагностика":
+            render_system(demo=True)
+        elif selected == "Эксперименты":
             render_experiments()
         else:
             render_demo()
         return
 
-    database.init_db()
+    try:
+        database.init_db()
+    except RuntimeError:
+        st.error("SQLite недоступна. Рабочий режим остановлен. Для демонстрации доступен --demo.")
+        render_system()
+        return
     selected_page = render_sidebar()
 
     if selected_page == "Главная":
@@ -969,6 +988,10 @@ def main() -> None:
         render_graph(data["graph"], key="profile_graph")
     elif selected_page == "Эксперименты":
         render_experiments()
+    elif selected_page == "Лаборатория моделей":
+        render_lab()
+    elif selected_page == "Диагностика":
+        render_system()
     elif selected_page == "Экспорт и отчеты":
         render_exports_page()
 

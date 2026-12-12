@@ -84,6 +84,168 @@
       "precision": 0.75,
       "recall": 0.75,
       "f1": 0.75
+    },
+    "qwen": {
+      "test_pairs": 20,
+      "known_labels": 16,
+      "known_same_person": 8,
+      "known_different_people": 8,
+      "unknown_labels": 4,
+      "refusals_known": 10,
+      "refusals_unknown": 4,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 0.375,
+      "refusal_rate_known": 0.625,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 0,
+        "different": 0
+      },
+      "tp": 4,
+      "fp": 0,
+      "tn": 2,
+      "fn": 0,
+      "false_match_rate": 0.0,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6667,
+      "model": "qwen3-8b",
+      "prompt_version": 4,
+      "first_pair_seconds": 51.542,
+      "subsequent_pair_seconds": [
+        18.569,
+        18.551,
+        13.385,
+        19.994,
+        21.612,
+        0.0,
+        15.782,
+        0.0,
+        14.235,
+        19.114,
+        19.364,
+        18.686,
+        19.594,
+        22.506,
+        21.427,
+        0.0,
+        15.737,
+        0.0,
+        13.796
+      ],
+      "runtime_by_pair": [
+        {
+          "load_seconds": 31.407,
+          "generation_seconds": 20.073,
+          "input_tokens": 774,
+          "peak_cuda_allocated_bytes": 6802169344
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 18.521,
+          "input_tokens": 752,
+          "peak_cuda_allocated_bytes": 6787090944
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 18.501,
+          "input_tokens": 766,
+          "peak_cuda_allocated_bytes": 6796197888
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 13.352,
+          "input_tokens": 753,
+          "peak_cuda_allocated_bytes": 6787688960
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 19.937,
+          "input_tokens": 774,
+          "peak_cuda_allocated_bytes": 6802435584
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 21.547,
+          "input_tokens": 760,
+          "peak_cuda_allocated_bytes": 6794118144
+        },
+        null,
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 15.748,
+          "input_tokens": 744,
+          "peak_cuda_allocated_bytes": 6779871744
+        },
+        null,
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 14.197,
+          "input_tokens": 731,
+          "peak_cuda_allocated_bytes": 6770238976
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 19.064,
+          "input_tokens": 774,
+          "peak_cuda_allocated_bytes": 6802435584
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 19.312,
+          "input_tokens": 752,
+          "peak_cuda_allocated_bytes": 6787090944
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 18.637,
+          "input_tokens": 766,
+          "peak_cuda_allocated_bytes": 6796197888
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 19.537,
+          "input_tokens": 753,
+          "peak_cuda_allocated_bytes": 6787688960
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 22.442,
+          "input_tokens": 774,
+          "peak_cuda_allocated_bytes": 6802435584
+        },
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 21.367,
+          "input_tokens": 760,
+          "peak_cuda_allocated_bytes": 6794118144
+        },
+        null,
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 15.706,
+          "input_tokens": 744,
+          "peak_cuda_allocated_bytes": 6779871744
+        },
+        null,
+        {
+          "load_seconds": 0.0,
+          "generation_seconds": 13.761,
+          "input_tokens": 731,
+          "peak_cuda_allocated_bytes": 6770238976
+        }
+      ],
+      "errors_comparison": {
+        "qwen_corrected_rules": [
+          2,
+          5,
+          12,
+          15
+        ],
+        "rules_corrected_qwen": []
+      }
     }
   },
   "cases": [
@@ -91,121 +253,161 @@
       "pair": 1,
       "label": 1,
       "rules": "match",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "likely_same_person",
+      "qwen": "match"
     },
     {
       "pair": 2,
       "label": 0,
       "rules": "match",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "unlikely_same_person",
+      "qwen": "different"
     },
     {
       "pair": 3,
       "label": 1,
       "rules": "match",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "possible_same_person",
+      "qwen": "abstained"
     },
     {
       "pair": 4,
       "label": 0,
       "rules": "different",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 5,
       "label": 1,
       "rules": "different",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "likely_same_person",
+      "qwen": "match"
     },
     {
       "pair": 6,
       "label": 0,
       "rules": "match",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "possible_same_person",
+      "qwen": "abstained"
     },
     {
       "pair": 7,
       "label": 1,
       "rules": "abstained",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 8,
       "label": 0,
       "rules": "match",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "possible_same_person",
+      "qwen": "abstained"
     },
     {
       "pair": 9,
       "label": null,
       "rules": "abstained",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 10,
       "label": null,
       "rules": "abstained",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 11,
       "label": 1,
       "rules": "match",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "likely_same_person",
+      "qwen": "match"
     },
     {
       "pair": 12,
       "label": 0,
       "rules": "match",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "unlikely_same_person",
+      "qwen": "different"
     },
     {
       "pair": 13,
       "label": 1,
       "rules": "match",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "possible_same_person",
+      "qwen": "abstained"
     },
     {
       "pair": 14,
       "label": 0,
       "rules": "different",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 15,
       "label": 1,
       "rules": "different",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "likely_same_person",
+      "qwen": "match"
     },
     {
       "pair": 16,
       "label": 0,
       "rules": "match",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "possible_same_person",
+      "qwen": "abstained"
     },
     {
       "pair": 17,
       "label": 1,
       "rules": "abstained",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 18,
       "label": 0,
       "rules": "match",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "possible_same_person",
+      "qwen": "abstained"
     },
     {
       "pair": 19,
       "label": null,
       "rules": "abstained",
-      "trained": "match"
+      "trained": "match",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     },
     {
       "pair": 20,
       "label": null,
       "rules": "abstained",
-      "trained": "different"
+      "trained": "different",
+      "qwen_verdict": "insufficient_evidence",
+      "qwen": "abstained"
     }
   ],
   "trained_roc_auc": 0.6875

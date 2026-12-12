@@ -1114,12 +1114,13 @@ class OSINTApp(tk.Tk):
         social_lines = []
         for account in data["social_accounts"]:
             social_lines.append(
-                "{site}: {url} | Балл сходства {score}/100 | {verdict} | {reason}\n  {discoveries}".format(
+                "{site}: {url} | {score} | {verdict} | {reason}\n  {discoveries}".format(
                     site=account["site_name"],
                     url=account["profile_url"],
                     discoveries=" · ".join(f"{item['source']} {item['checked_at']}"
                                            for item in account["discoveries"]),
-                    score=account.get("same_person_percent", 0),
+                    score=("Недостаточно данных" if account.get("identity_verdict") == "insufficient_evidence"
+                           else f"Балл сходства {account.get('same_person_percent', 0)}/100"),
                     verdict=account.get("identity_verdict", "not_scored"),
                     reason=account.get("identity_explanation", "no identity score"),
                 )

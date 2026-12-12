@@ -1,0 +1,286 @@
+{
+  "synthetic_only": true,
+  "data_sha256": "50842429c830cd49ca83da92d4dccb98c29c4ce520ea7cee100e3b510b29c596",
+  "train_sha256": "b2674190f6ce46ade9e353eac73c7030cd790820caa9048ba7a063a6d0896098",
+  "rows_total": 16,
+  "methods": {
+    "LogisticRegression": {
+      "test_pairs": 16,
+      "known_labels": 12,
+      "known_same_person": 6,
+      "known_different_people": 6,
+      "unknown_labels": 4,
+      "refusals_known": 9,
+      "refusals_unknown": 4,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 0.25,
+      "refusal_rate_known": 0.75,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 0,
+        "different": 0
+      },
+      "tp": 1,
+      "fp": 1,
+      "tn": 1,
+      "fn": 0,
+      "false_match_rate": 0.1667,
+      "precision": 0.5,
+      "recall": 0.1667,
+      "f1": 0.25,
+      "auc": 0.5833
+    },
+    "RandomForest": {
+      "test_pairs": 16,
+      "known_labels": 12,
+      "known_same_person": 6,
+      "known_different_people": 6,
+      "unknown_labels": 4,
+      "refusals_known": 5,
+      "refusals_unknown": 4,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 0.5833,
+      "refusal_rate_known": 0.4167,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 0,
+        "different": 0
+      },
+      "tp": 2,
+      "fp": 2,
+      "tn": 2,
+      "fn": 1,
+      "false_match_rate": 0.3333,
+      "precision": 0.5,
+      "recall": 0.3333,
+      "f1": 0.4,
+      "auc": 0.5278
+    },
+    "GradientBoosting": {
+      "test_pairs": 16,
+      "known_labels": 12,
+      "known_same_person": 6,
+      "known_different_people": 6,
+      "unknown_labels": 4,
+      "refusals_known": 0,
+      "refusals_unknown": 4,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 1.0,
+      "refusal_rate_known": 0.0,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 0,
+        "different": 0
+      },
+      "tp": 2,
+      "fp": 4,
+      "tn": 2,
+      "fn": 4,
+      "false_match_rate": 0.6667,
+      "precision": 0.3333,
+      "recall": 0.3333,
+      "f1": 0.3333,
+      "auc": 0.4028
+    },
+    "KNN": {
+      "test_pairs": 16,
+      "known_labels": 12,
+      "known_same_person": 6,
+      "known_different_people": 6,
+      "unknown_labels": 4,
+      "refusals_known": 1,
+      "refusals_unknown": 4,
+      "errors_known": 0,
+      "errors_unknown": 0,
+      "errors": 0,
+      "coverage_known": 0.9167,
+      "refusal_rate_known": 0.0833,
+      "error_rate_known": 0.0,
+      "unknown_decisions": {
+        "match": 0,
+        "different": 0
+      },
+      "tp": 5,
+      "fp": 3,
+      "tn": 2,
+      "fn": 1,
+      "false_match_rate": 0.5,
+      "precision": 0.625,
+      "recall": 0.8333,
+      "f1": 0.7143,
+      "auc": 0.6528
+    }
+  },
+  "cases": [
+    {
+      "pair": 1,
+      "label": 1,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "match",
+      "GradientBoosting": "match",
+      "KNN": "match"
+    },
+    {
+      "pair": 2,
+      "label": 1,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "different",
+      "KNN": "match"
+    },
+    {
+      "pair": 3,
+      "label": 1,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "different",
+      "GradientBoosting": "different",
+      "KNN": "different"
+    },
+    {
+      "pair": 4,
+      "label": 1,
+      "gap": "",
+      "LogisticRegression": "match",
+      "RandomForest": "abstained",
+      "GradientBoosting": "different",
+      "KNN": "match"
+    },
+    {
+      "pair": 5,
+      "label": 1,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "different",
+      "KNN": "match"
+    },
+    {
+      "pair": 6,
+      "label": 1,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "match",
+      "GradientBoosting": "match",
+      "KNN": "match"
+    },
+    {
+      "pair": 7,
+      "label": 0,
+      "gap": "",
+      "LogisticRegression": "match",
+      "RandomForest": "different",
+      "GradientBoosting": "different",
+      "KNN": "match"
+    },
+    {
+      "pair": 8,
+      "label": 0,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "match",
+      "GradientBoosting": "match",
+      "KNN": "match"
+    },
+    {
+      "pair": 9,
+      "label": 0,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "different",
+      "GradientBoosting": "different",
+      "KNN": "different"
+    },
+    {
+      "pair": 10,
+      "label": 0,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "match",
+      "GradientBoosting": "match",
+      "KNN": "match"
+    },
+    {
+      "pair": 11,
+      "label": 0,
+      "gap": "",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "match",
+      "KNN": "different"
+    },
+    {
+      "pair": 12,
+      "label": 0,
+      "gap": "",
+      "LogisticRegression": "different",
+      "RandomForest": "abstained",
+      "GradientBoosting": "match",
+      "KNN": "abstained"
+    },
+    {
+      "pair": 13,
+      "label": null,
+      "gap": "Недостаточно данных для сравнения описаний. Нужна ручная проверка.",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "abstained",
+      "KNN": "abstained"
+    },
+    {
+      "pair": 14,
+      "label": null,
+      "gap": "Недостаточно данных для сравнения описаний. Нужна ручная проверка.",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "abstained",
+      "KNN": "abstained"
+    },
+    {
+      "pair": 15,
+      "label": null,
+      "gap": "Недостаточно данных для сравнения описаний. Нужна ручная проверка.",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "abstained",
+      "KNN": "abstained"
+    },
+    {
+      "pair": 16,
+      "label": null,
+      "gap": "Недостаточно данных для сравнения описаний. Нужна ручная проверка.",
+      "LogisticRegression": "abstained",
+      "RandomForest": "abstained",
+      "GradientBoosting": "abstained",
+      "KNN": "abstained"
+    }
+  ],
+  "lab": {
+    "low": 0.35,
+    "high": 0.65,
+    "guard": true,
+    "features": [
+      "username_similarity",
+      "username_exact",
+      "username_contains",
+      "username_length_quality",
+      "name_similarity",
+      "bio_url_overlap",
+      "professional_site_weight",
+      "source_weight",
+      "url_depth_quality",
+      "collision_risk",
+      "site_collision_risk",
+      "url_is_search_result"
+    ],
+    "test": "identity_challenge.csv"
+  }
+}

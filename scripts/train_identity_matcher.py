@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
 import csv
 import json
 import sys
@@ -251,7 +253,44 @@ def decision_metrics(labels: list[int | None], outcomes: list[Outcome]) -> dict:
     }
 
 
+def _atomic_json(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w",
+                                     encoding="utf-8", suffix=".tmp") as f:
+        temp = Path(f.name)
+        try:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            f.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _progress(args, report, reviewer, version):
+    from config import env_first
+    token = [report["data_sha256"], version, str(reviewer.model_id),
+             env_first("QWEN_LOAD_IN_4BIT"), hashlib.sha256(
+                 (Path(__file__).resolve().parents[1] / "qwen_identity.py").read_bytes()
+             ).hexdigest()]
+    signature = hashlib.sha256(json.dumps(token).encode()).hexdigest()
+    progress = {"signature": signature, "completed": {}}
+    if args.checkpoint and args.checkpoint.exists():
+        progress = json.loads(args.checkpoint.read_text(encoding="utf-8"))
+        if progress.get("signature") != signature or not isinstance(progress.get("completed"), dict):
+            raise ValueError("Checkpoint does not match data/model/settings")
+    return progress
+
+
 def train(args: argparse.Namespace) -> dict[str, Any]:
+    if args.checkpoint and (not args.compare_qwen or not args.synthetic_only
+                            or args.checkpoint.suffix != ".checkpoint"
+                            or (args.report and args.report.resolve() == args.checkpoint.resolve())):
+        raise ValueError("Use a separate .checkpoint file with --compare-qwen --synthetic-only")
     rows = load_labeled_pairs(args.labels)
     known = [row for row in rows if row["label"] is not None]
     if len(known) < args.min_rows:
@@ -338,7 +377,17 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         reviewer = get_reviewer()
         output: list[Outcome] = []
         seconds, runtime = [], []
+        progress = _progress(args, report, reviewer, PROMPT_VERSION)
         for row, case in zip(test, cases, strict=True):
+            key = str(case["pair"])
+            cached = progress["completed"].get(key)
+            if cached:
+                verdict = cached["verdict"]
+                case.update(qwen_verdict=verdict, qwen=QWEN_OUTCOMES[verdict])
+                output.append(case["qwen"])
+                runtime.append(cached["runtime"])
+                seconds.append(cached["seconds"])
+                continue
             start = time.perf_counter()
             try:
                 result = reviewer.review(row["profile"], row["account"])
@@ -355,6 +404,13 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
             output.append(outcome)
             runtime.append(measurement)
             seconds.append(round(time.perf_counter() - start, 3))
+
+            if args.checkpoint:
+                if outcome != "error":
+                    progress["completed"][key] = dict(verdict=verdict, runtime=measurement,
+                                                       seconds=seconds[-1])
+                    _atomic_json(args.checkpoint, progress)
+                print(f"Qwen {key}/{len(test)}: {outcome}, {seconds[-1]}s", file=sys.stderr, flush=True)
 
         corrections = {"qwen_corrected_rules": [], "rules_corrected_qwen": []}
         for case in cases:
@@ -379,7 +435,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
                      "classifier": classifier_name, "decision_threshold": threshold},
                     IDENTITY_MODEL_PATH)
     if args.report:
-        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_json(args.report, report)
     return report
 
 
@@ -390,6 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--synthetic-only", action="store_true")
     parser.add_argument("--compare-qwen", action="store_true")
+    parser.add_argument("--checkpoint", type=Path, help="Resume a synthetic Qwen run (.checkpoint)")
     parser.add_argument("--save-model", action="store_true")
     parser.add_argument("--random-state", type=int, default=42)
     parser.add_argument("--min-rows", type=int, default=20)

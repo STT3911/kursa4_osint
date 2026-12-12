@@ -43,3 +43,10 @@ osint_session.session-journal
 models/qwen*/
 *.safetensors
 *.gguf
+
+*.checkpoint
+local_backups/
+.demo-venv/
+*.db-wal
+*.db-shm
+*.db-journal

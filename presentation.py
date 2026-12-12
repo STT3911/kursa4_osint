@@ -53,7 +53,7 @@ def pdf_download(label, generate, filename, data, **kwargs):
         st.warning(f"PDF недоступен ({type(exc).__name__}). Проверьте зависимости ReportLab и matplotlib.")
         return
     st.download_button(label, data=payload, file_name=filename,
-                       mime="application/pdf", use_container_width=True)
+                       mime="application/pdf", width="stretch")
 
 
 def style_chart(fig, height=350):
@@ -100,7 +100,7 @@ def render_experiments():
                     text=[percent(values.get(metric)) for metric in METRICS], textposition="auto")
     fig.update_layout(barmode="group", yaxis={"range": [0, 1.12], "tickformat": ".0%"})
     st.subheader("Метрики качества и покрытие")
-    st.plotly_chart(style_chart(fig), use_container_width=True)
+    st.plotly_chart(style_chart(fig), width="stretch")
 
     st.subheader("Решения на размеченных парах")
     columns = {"tp": "Верные совпадения", "fp": "Ложные совпадения", "tn": "Верные различия",
@@ -108,22 +108,28 @@ def render_experiments():
     result_table = [{"Метод": method_label(report, k),
                      **{label: m[field] for field, label in columns.items()}}
                     for k, m in methods.items()]
-    st.dataframe(result_table, hide_index=True, use_container_width=True)
+    st.dataframe(result_table, hide_index=True, width="stretch")
     st.caption("TP, FP, TN и FN учитывают явные решения. Отказы и ошибки имеют отдельные счётчики.")
     names = {1: "Один человек", 0: "Разные люди", None: "Неизвестно"}
     cases = [{"Пара": case["pair"], "Эталон": names[case["label"]],
               **{method_label(report, k): OUTCOME_NAMES.get(case.get(k), "—") for k in methods}}
              for case in report["cases"]]
     with st.expander("Результат по каждой тестовой паре"):
-        st.dataframe(cases, hide_index=True, use_container_width=True)
+        st.dataframe(cases, hide_index=True, width="stretch")
     qwen = methods.get("qwen")
     if qwen:
         st.subheader("Задержка локальной модели")
         elapsed = [qwen["first_pair_seconds"], *qwen["subsequent_pair_seconds"]]
+        peaks = [entry["peak_cuda_allocated_bytes"] for entry in qwen.get("runtime_by_pair", [])
+                 if entry and entry.get("peak_cuda_allocated_bytes")]
+        if peaks:
+            st.caption(f"Пик памяти PyTorch на GPU — {max(peaks) / 2**30:.2f} ГиБ. "
+                       f"Общее время обработки пар — {sum(elapsed):.1f} с. "
+                       "Нулевое время возможно при раннем отказе до генерации.")
         timing = go.Figure(go.Bar(x=list(range(1, len(elapsed) + 1)), y=elapsed,
                                   marker_color=["#5e9ff5"] + ["#34c8a6"] * (len(elapsed) - 1)))
         timing.update_layout(xaxis_title="Номер пары", yaxis_title="Секунды")
-        st.plotly_chart(style_chart(timing, height=280), use_container_width=True)
+        st.plotly_chart(style_chart(timing, height=280), width="stretch")
     st.caption(f"SHA-256 набора: {report['data_sha256']}")
     pdf_download("Скачать PDF эксперимента", experiment_pdf, "experiment.pdf", report)
 
@@ -178,7 +184,7 @@ def render_graph(graph, *, key):
                     hovertemplate="%{text}<extra></extra>")
     fig.update_layout(xaxis={"visible": False}, yaxis={"visible": False},
                       hovermode="closest", dragmode="pan")
-    st.plotly_chart(style_chart(fig, 460), use_container_width=True)
+    st.plotly_chart(style_chart(fig, 460), width="stretch")
     st.caption(f"Показано {len(ids)} из {graph.number_of_nodes()} профилей. "
                "Связь указывает на группу или наблюдаемое взаимодействие.")
 

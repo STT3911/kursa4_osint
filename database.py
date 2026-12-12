@@ -324,6 +324,10 @@ def _initialize_schema(path: Path, seed_from_csv: bool) -> None:
             """
         )
         _migrate_social_accounts_source_unique(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS change_log (
+            id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, user_id INTEGER,
+            event TEXT NOT NULL, detail TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS change_by_user ON change_log(user_id, id)")
         conn.commit()
         _add_observation_fields(conn)
         if seed_from_csv:
@@ -436,6 +440,20 @@ def get_existing_user_ids() -> set[int]:
     with get_connection() as conn:
         return {row["user_id"] for row in conn.execute("SELECT user_id FROM profiles")}
 
+def record_event(conn, event, detail, user_id=None):
+    conn.execute("INSERT INTO change_log(created_at, user_id, event, detail) VALUES(?,?,?,?)",
+                 (utcnow_text(), user_id, event, detail))
+
+
+def recent_changes(user_id=None):
+    init_db()
+    with get_connection() as conn:
+        where, values = ("WHERE user_id=?", (user_id,)) if user_id is not None else ("", ())
+        return [dict(row) for row in conn.execute(
+            "SELECT id, created_at, event, detail FROM change_log " + where +
+            " ORDER BY id DESC LIMIT 100", values)]
+
+
 def save_profile(
     user_id: int,
     first_name: str | None,
@@ -451,7 +469,15 @@ def save_profile(
         values["photo_path"] = normalize_avatar_path(user_id, photo_path) or None
     with get_connection() as conn:
         conn.execute("INSERT OR IGNORE INTO profiles(user_id) VALUES (?)", (user_id,))
-        previous = conn.execute("SELECT username FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        previous = conn.execute("SELECT * FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        field_names = {"first_name": "имя", "username": "ник", "bio": "описание", "photo_path": "фото"}
+        changes = []
+        for field, value in values.items():
+            if value is not None and (previous[field] or "") != value:
+                change = "удалено" if not value else "изменено" if previous[field] else "добавлено"
+                changes.append(f"{field_names[field]} — {change}")
+        if changes:
+            record_event(conn, "Карточка", ", ".join(changes), user_id)
         if username is not None and (previous["username"] or "").casefold() != username.casefold():
             conn.execute("UPDATE social_accounts SET active = 0 WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM username_checks WHERE user_id = ?", (user_id,))
@@ -1083,6 +1109,7 @@ def update_social_account_review(account_id: int, status: str, note: str = "") -
                    review_note = excluded.review_note, updated_at = excluded.updated_at""",
             (status, note, utcnow_text(), account["user_id"], account["url"]),
         )
+        record_event(conn, "Ручная проверка", f"Кандидат №{account_id} · {status}", account["user_id"])
 
 
 def get_profile_card(user_id: int) -> dict:
@@ -1178,7 +1205,9 @@ def get_profile_card(user_id: int) -> dict:
     for account in social_accounts:
         percent = int(account.get("same_person_percent") or 0)
         account["confidence_score"] = percent
-        if percent >= 70:
+        if account["identity_verdict"] == "insufficient_evidence":
+            account["confidence_level"] = "insufficient_evidence"
+        elif percent >= 70:
             account["confidence_level"] = "probable"
         elif percent >= 40:
             account["confidence_level"] = "weak"

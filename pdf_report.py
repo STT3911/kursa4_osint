@@ -94,6 +94,13 @@ def experiment_pdf(report: dict) -> bytes:
     def build(add, table):
         add("Синтетические данные" if report.get("synthetic_only") else "Размеченные данные")
         add(f"Всего пар: {report['rows_total']}. SHA-256 набора: {report['data_sha256']}.")
+        if "lab" in report:
+            lab = report["lab"]
+            check = "включена" if lab["guard"] else "выключена"
+            add(f"Тест {lab['test']}. Границы {lab['low']:.2f} и {lab['high']:.2f}. "
+                f"Проверка достаточности данных {check}.")
+            add("Признаки — " + ", ".join(lab["features"]))
+            add("SHA-256 набора для обучения — " + report["train_sha256"])
         add("Сравнение методов", "heading")
         rows = [["Метод", "TP", "FP", "TN", "FN", "Отказы", "Ошибки", "F1", "Покрытие"]]
         for key, m in report["methods"].items():
@@ -103,6 +110,12 @@ def experiment_pdf(report: dict) -> bytes:
         table(rows, [125, 33, 33, 33, 33, 48, 52, 49, 61])
         add("Отказы и ошибки учитываются отдельно. Полнота использует все положительные "
             "размеченные пары. Результаты синтетического теста ограничены его сценариями.")
+        if "lab" in report:
+            rows = [["Метод", "Precision", "Recall", "ROC AUC", "Отказы без метки"]]
+            for key, m in report["methods"].items():
+                rows.append([key, percent(m["precision"]), percent(m["recall"]), m["auc"],
+                             f'{m["refusals_unknown"]} / {m["unknown_labels"]}'])
+            table(rows, [125, 80, 80, 80, 140])
         add("Результаты тестовых пар", "table_heading")
         methods = list(report["methods"])
         rows = [["Пара", "Метка"] + [METHOD_NAMES.get(key, key) for key in methods]]
@@ -127,7 +140,9 @@ def profile_pdf(data: dict, *, synthetic: bool = False) -> bytes:
         for account in data["social_accounts"]:
             add(account.get("site_name") or "Площадка", "heading")
             add(account.get("profile_url") or "—")
-            if account.get("confidence_score") is not None:
+            if account.get("identity_verdict") == "insufficient_evidence":
+                add("Недостаточно данных для вывода. Нужна ручная проверка.")
+            elif account.get("confidence_score") is not None:
                 add(f"Рейтинг сходства: {account['confidence_score']} из 100")
             status = {"confirmed": "Подтверждено вручную", "rejected": "Отклонено вручную",
                       "pending": "Ожидает проверки"}.get(account.get("review_status"), "—")
@@ -148,3 +163,20 @@ def profile_pdf(data: dict, *, synthetic: bool = False) -> bytes:
         add("Рейтинг сходства и заключение модели отражают доступные свидетельства. "
             "Окончательное подтверждение зависит от независимой проверки.")
     return _report("Карточка цифрового профиля", build)
+
+def anonymous_pdf(data: dict) -> bytes:
+    """Only derived integer totals. Never pass free text or identifiers to the PDF."""
+    def build(add, table):
+        accounts = data["social_accounts"]
+        add("Сводка без персональных полей", "heading")
+        rows = [["Показатель", "Количество"], ["Группы", len(data.get("groups", []))],
+                ["Кандидаты", len(accounts)]]
+        for status, title in (("confirmed", "Подтверждено вручную"),
+                              ("rejected", "Отклонено вручную"), ("pending", "Ожидает проверки")):
+            rows.append([title, sum(a.get("review_status", "pending") == status for a in accounts)])
+        rows.append(["Недостаточно данных у модели",
+                     sum(a.get("identity_verdict") == "insufficient_evidence" for a in accounts)])
+        table(rows, [350, 150])
+        add("Учтены только агрегированные показатели одной карточки. Статус ручной проверки "
+            "учитывается отдельно от оценки модели.")
+    return _report("Обезличенный отчёт", build)

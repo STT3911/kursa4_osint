@@ -332,6 +332,17 @@ def _explain(features: dict[str, float], score: float) -> str:
         reasons.append("not enough strong identity evidence")
     return f"{_verdict(score)} ({score:.2f}); " + "; ".join(reasons)
 
+def evidence_gap(profile, account):
+    """Conservative minimum evidence check independent of class and feature score."""
+    left = str(profile.get("bio") or "")
+    right = str(account.get("bio") or account.get("description") or "")
+    if not any(c.isalnum() for c in left) or not any(c.isalnum() for c in right):
+        return "Недостаточно данных для сравнения описаний. Нужна ручная проверка."
+    if not (account.get("observed_username") or account.get("display_name")):
+        return "Нет наблюдаемого имени или ника внешней карточки."
+    return ""
+
+
 class IdentityMatcher:
     def __init__(
         self,
@@ -417,6 +428,9 @@ class IdentityMatcher:
         verdict = _verdict(score)
         if source == "trained":
             verdict = "likely_same_person" if score >= self._threshold else "unlikely_same_person"
+        gap = evidence_gap(profile, account)
+        if gap:
+            verdict = "insufficient_evidence"
         return {
             "same_person_score": round(score, 4),
             "same_person_percent": int(round(score * 100)),
@@ -425,7 +439,7 @@ class IdentityMatcher:
             "identity_source": source,
             "score_kind": "uncalibrated_ranking_score",
             "identity_features": features,
-            "identity_explanation": _explain(features, score),
+            "identity_explanation": gap or _explain(features, score),
         }
 
     def match_many(self, profile: dict[str, Any], accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:

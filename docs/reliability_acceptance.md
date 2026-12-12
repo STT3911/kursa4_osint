@@ -114,7 +114,7 @@ ID контрольных карточек в `relevant_ids`. Скрипт вы�
 в [identity_extended_results.json](identity_extended_results.json).
 
 ```powershell
-python scripts/generate_synthetic_pairs.py
+python scripts/generate_synthetic_pairs.py tests/fixtures/identity_extended_synthetic.csv
 python scripts/train_identity_matcher.py --labels tests/fixtures/identity_extended_synthetic.csv --synthetic-only --classifier logistic_regression --report extended-results.json
 ```
 
@@ -123,3 +123,10 @@ python scripts/train_identity_matcher.py --labels tests/fixtures/identity_extend
 запускает сбор или повторную генерацию. Автотесты проверяют воспроизводимость
 набора, независимость частей, соответствие отчёта набору, PDF, граф и
 работу демо без обращения к рабочей базе.
+
+## Локальный прогон Qwen и независимые синтетические сценарии
+
+[Полный протокол](defense.md) приводит результаты Qwen для 20 тестовых пар,
+показатели времени и памяти, условия возобновления и сравнение четырёх
+классификаторов на отдельном наборе из 16 вымышленных пар. Данные лаборатории
+сохранены в [JSON](identity_challenge_results.json).
