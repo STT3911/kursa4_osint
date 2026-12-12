@@ -1,2 +1,3 @@
 # Keep fixture bytes stable for SHA-256 checks on Windows and Unix.
 tests/fixtures/*.csv text eol=lf
+docs/holdout_predictions.json text eol=lf

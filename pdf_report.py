@@ -222,3 +222,50 @@ def pair_pdf(data: dict) -> bytes:
             "Оценка на реальных профилях требует отдельной проверки.")
         add("SHA-256 набора — " + data["sha"])
     return _report("Сравнение профилей", build)
+
+
+HOLDOUT_NAMES = {"nickname": "Точный ник", "rules": "Правила",
+                 "logistic": "LogisticRegression", "qwen": "Qwen3-8B"}
+
+
+def interval_text(estimate):
+    if not estimate:
+        return "—"
+    low, high = estimate["wilson95"]
+    return f"{percent(low)} – {percent(high)}"
+
+
+def holdout_pdf(report: dict) -> bytes:
+    def build(add, table):
+        add(f"Источник — {report['origin']}. Всего пар — {report['pairs']}, "
+            f"с эталоном — {report['known']}, без метки — {report['pairs'] - report['known']}.")
+        add(f"Наблюдаемый ник есть у {report['observed_usernames']} внешних профилей. "
+            f"Минимальную проверку полноты не прошли {report['insufficient_inputs']} пар.")
+        results = [["Метод", "TP", "FP", "TN", "FN", "Отказы", "Сбои", "F1", "Покрытие"]]
+        estimates = [["Метод", "Решения", "Интервал покрытия", "Precision", "Интервал Precision"]]
+        for key, stats in report["methods"].items():
+            name = HOLDOUT_NAMES[key]
+            cover = stats["estimates"]["coverage"]
+            results.append([name, stats["tp"], stats["fp"], stats["tn"], stats["fn"],
+                            stats["refusals_known"], stats["errors_known"],
+                            percent(stats["f1"]), percent(stats["coverage_known"])])
+            estimates.append([name, f'{cover["count"]} / {cover["total"]}', interval_text(cover),
+                              percent(stats["precision"]), interval_text(stats["estimates"]["precision"])])
+        table(results, [115, 33, 33, 33, 33, 52, 48, 52, 66], heading="Решения на размеченных парах")
+        table(estimates, [115, 62, 116, 88, 123], heading="Интервалы Уилсона, 95%")
+        add("Покрытие — доля определённых решений. Precision — доля верных среди предсказанных "
+            "совпадений. Прочерк означает, что таких прогнозов не было. Отказы по положительным "
+            "парам снижают полноту и F1.")
+        unknown = [["Метод", "Совпадение", "Различие", "Отказ", "Сбой"]]
+        for key, stats in report["methods"].items():
+            unknown.append([HOLDOUT_NAMES[key], stats["unknown_decisions"]["match"],
+                            stats["unknown_decisions"]["different"], stats["refusals_unknown"],
+                            stats["errors_unknown"]])
+        table(unknown, [115, 103, 103, 90, 90], heading="Пары без эталона")
+        if report["origin"] == "synthetic":
+            add("Модуль Qwen требует подтверждающую ссылку GitHub для уверенного совпадения. "
+                "Условная площадка Example исключает такой ответ во всех 16 сценариях.")
+            add("Сценарии вымышлены. Интервалы показывают неопределённость при условии независимых "
+                "испытаний. Перенос результатов на реальных людей не проверен.")
+        add("SHA-256 прогнозов — " + report["predictions_sha256"])
+    return _report("Проверка сопоставления профилей", build)

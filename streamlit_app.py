@@ -24,7 +24,7 @@ from link_graph import get_link_analysis
 from pdf_report import anonymous_pdf, profile_pdf
 from system_view import render_system, history
 from lab_view import render_lab
-from presentation import demo_graph, pdf_download, render_demo, render_experiments, render_graph
+from presentation import demo_graph, pdf_download, render_demo, render_experiments, render_graph, render_holdout
 
 PAGE_OPTIONS = [
     "Главная",
@@ -792,12 +792,15 @@ def main() -> None:
     render_brand(demo)
     if demo:
         with st.sidebar:
-            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты", "Лаборатория моделей",
+            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты", "Проверка на 16 сценариях",
+                                           "Лаборатория моделей",
                                            "Граф связей", "Диагностика"], key="demo_nav", label_visibility="collapsed")
             st.html('<div class="mode-note"><b>Автономный режим</b>Только вымышленные профили. '
                     'Telegram и рабочая база отключены.</div>')
         if selected == "Лаборатория моделей":
             render_lab()
+        elif selected == "Проверка на 16 сценариях":
+            render_holdout()
         elif selected == "Граф связей":
             st.header("Граф связей")
             st.caption("Учебный пример из трёх профилей. Наведите курсор на середину линии, чтобы увидеть источник связи.")

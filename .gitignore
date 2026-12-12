@@ -46,6 +46,7 @@ models/qwen*/
 
 *.checkpoint
 local_backups/
+private_eval/
 .demo-venv/
 *.db-wal
 *.db-shm

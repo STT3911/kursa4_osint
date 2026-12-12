@@ -12,8 +12,10 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from link_graph import build_link_graph
-from pdf_report import METHOD_NAMES, OUTCOME_NAMES, experiment_pdf, percent, pair_pdf
+from pdf_report import (METHOD_NAMES, OUTCOME_NAMES, HOLDOUT_NAMES, experiment_pdf,
+                        percent, pair_pdf, holdout_pdf, interval_text)
 from scripts.train_identity_matcher import QWEN_OUTCOMES, decision_metrics
+from scripts.holdout import bundled_report
 
 
 ROOT = Path(__file__).resolve().parent
@@ -114,6 +116,53 @@ def select_experiment(key):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         st.error(f"Проверка отчёта не пройдена ({type(exc).__name__}). Восстановите JSON и CSV из одной версии проекта.")
         return None
+
+
+def render_holdout():
+    st.header("Проверка на 16 сценариях")
+    st.caption("Тест на вымышленных профилях. Прогнозы получены до сверки с файлом эталонов. "
+               "Сценарии отличаются от обучающих и уже использовались в лаборатории.")
+    try:
+        report = bundled_report()
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        st.error("Проверка данных не пройдена. Восстановите примеры и прогнозы из одной версии проекта.")
+        return
+    st.info("Уверенное совпадение у модуля Qwen требует прямой ссылки на подтверждённый профиль "
+            "GitHub. В тесте задана площадка Example, поэтому такой ответ здесь невозможен.")
+    cols = st.columns(3)
+    cols[0].metric("Пар с эталоном", report["known"])
+    cols[1].metric("Без эталона", report["pairs"] - report["known"])
+    cols[2].metric("Неполные данные", report["insufficient_inputs"])
+    st.subheader("Сравнение методов")
+    options = {"Покрытие": "coverage", "Точность совпадений": "precision",
+               "Полнота": "recall", "Доля ложных совпадений": "false_matches"}
+    choice = st.radio("Показатель", list(options), horizontal=True, key="holdout_metric",
+                      label_visibility="collapsed")
+    rows = []
+    for key, m in report["methods"].items():
+        value = m["estimates"][options[choice]]
+        rows.append({"Метод": HOLDOUT_NAMES[key],
+                     "Доля": f'{value["count"]} из {value["total"]}' if value else "—",
+                     choice: percent(value["rate"]) if value else "—",
+                     "Интервал Уилсона, 95%": interval_text(value)})
+    st.dataframe(rows, hide_index=True, width="stretch")
+    st.caption({"coverage": "Доля размеченных пар, по которым метод дал определённый ответ.",
+                "precision": "Доля верных среди предсказанных совпадений на размеченных парах. "
+                             "Прочерк означает, что метод не предсказал ни одного совпадения.",
+                "recall": "Доля найденных совпадений среди всех положительных пар, включая отказы.",
+                "false_matches": "Доля ошибочных совпадений среди всех отрицательных пар, включая отказы."
+                }[options[choice]])
+    st.subheader("Ошибки и отказы")
+    st.dataframe([{"Метод": HOLDOUT_NAMES[k], "F1": percent(m["f1"]),
+                   "Ложные совпадения": m["fp"], "Пропуски": m["fn"],
+                   "Отказы": m["refusals_known"], "Сбои": m["errors_known"],
+                   "Отказы без метки": f'{m["refusals_unknown"]} / {m["unknown_labels"]}',
+                   "Сбои без метки": m["errors_unknown"]}
+                  for k, m in report["methods"].items()], hide_index=True, width="stretch")
+    st.caption("Первые пять показателей относятся к размеченным парам. Последние два столбца показывают "
+               "отказы и сбои на примерах без эталона. Интервалы предполагают независимые испытания. "
+               "Точность на реальных людях по этим данным оценить нельзя.")
+    pdf_download("Скачать отчёт по 16 сценариям", holdout_pdf, "holdout.pdf", report)
 
 
 def render_experiments():
