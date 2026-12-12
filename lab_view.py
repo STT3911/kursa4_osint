@@ -69,7 +69,10 @@ def render_lab():
         for name, (x, y) in curves.items():
             fig.add_scatter(x=x, y=y, name=name, mode="lines", line=dict(width=4 if name == selected else 2))
         fig.update_layout(xaxis_title="Доля ложных совпадений", yaxis_title="Полнота")
-        st.plotly_chart(style_chart(fig, 300), width="stretch")
+        style_chart(fig, 335)
+        fig.update_layout(legend=dict(x=0, y=1.05, yanchor="bottom", font=dict(size=11)),
+                          margin=dict(t=65))
+        st.plotly_chart(fig, width="stretch")
     st.subheader("Разбор решения")
     i = st.selectbox("Пара", range(len(test)), key=f"lab_pair_{challenge}",
                      format_func=lambda j: f"№ {j+1} · {test[j]['profile']['first_name']} / "
