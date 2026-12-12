@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
+from html import escape
+from tempfile import TemporaryDirectory
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,7 +24,7 @@ from link_graph import get_link_analysis
 from pdf_report import anonymous_pdf, profile_pdf
 from system_view import render_system, history
 from lab_view import render_lab
-from presentation import pdf_download, render_demo, render_experiments, render_graph
+from presentation import demo_graph, pdf_download, render_demo, render_experiments, render_graph
 
 PAGE_OPTIONS = [
     "Главная",
@@ -40,173 +43,9 @@ def configure_page() -> None:
     st.set_page_config(
         page_title="OSINT | Аналитическая панель",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",
     )
-    st.markdown(
-        """
-        <style>
-            :root {
-                --bg: #0b1420;
-                --surface: #142030;
-                --surface-alt: #14212b;
-                --line: #2b3e50;
-                --text: #e9f0f7;
-                --muted: #8fa9b2;
-                --primary: #43d9b2;
-                --accent: #47c7ff;
-                --warning: #ffc857;
-                --danger: #ff6b6b;
-                --shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
-                --radius: 12px;
-            }
-            .stApp {
-                background: var(--bg);
-                color: var(--text);
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-            }
-            .block-container {
-                padding-top: 1.25rem;
-                padding-bottom: 2rem;
-                max-width: 1360px;
-            }
-            [data-testid="stSidebar"] {
-                background: #0c131a;
-                border-right: 1px solid var(--line);
-            }
-            [data-testid="stSidebar"] * {
-                color: var(--text);
-            }
-            h1, h2, h3, h4, h5, h6, p, li, label, span, div {
-                color: var(--text);
-            }
-            .stMarkdown, .stCaption, .stDataFrame, .stTable {
-                color: var(--text);
-            }
-            .stAlert {
-                background: #102331;
-                border: 1px solid #24465c;
-                color: var(--text);
-            }
-            .hero {
-                padding: 1rem 1.1rem;
-                border-radius: var(--radius);
-                background: #0f171f;
-                border: 1px solid var(--line);
-                box-shadow: var(--shadow);
-                margin-bottom: 1rem;
-                position: relative;
-            }
-            .hero h1 {
-                margin: 0;
-                font-size: 1.8rem;
-                letter-spacing: -0.025em;
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-                color: var(--primary);
-            }
-            .hero p {
-                margin: 0.4rem 0 0 0;
-                color: var(--muted);
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-            }
-            .metric-card {
-                background: var(--surface);
-                border: 1px solid var(--line);
-                box-shadow: var(--shadow);
-                border-radius: var(--radius);
-                padding: 0.9rem 1rem;
-                min-height: 104px;
-            }
-            .metric-label {
-                color: var(--muted);
-                font-size: 0.78rem;
-                letter-spacing: 0;
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-            }
-            .metric-value {
-                margin-top: 0.28rem;
-                font-size: 1.8rem;
-                font-weight: 700;
-                color: var(--primary);
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-            }
-            .metric-note {
-                margin-top: 0.2rem;
-                color: var(--muted);
-                font-size: 0.86rem;
-            }
-            .section-card {
-                background: var(--surface);
-                border: 1px solid var(--line);
-                box-shadow: var(--shadow);
-                border-radius: var(--radius);
-                padding: 0.9rem 1rem;
-                margin-bottom: 1rem;
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-            }
-            .profile-card {
-                background: var(--surface);
-                border: 1px solid var(--line);
-                box-shadow: var(--shadow);
-                border-radius: var(--radius);
-                padding: 1rem 1.1rem;
-                margin-bottom: 0.85rem;
-            }
-            .badge {
-                display: inline-block;
-                padding: 0.22rem 0.55rem;
-                border-radius: 4px;
-                font-size: 0.78rem;
-                font-weight: 600;
-                margin-right: 0.35rem;
-                margin-bottom: 0.35rem;
-                font-family: Inter, "Segoe UI", Arial, sans-serif;
-            }
-            .badge-exposure-high, .badge-confidence-probable, .badge-review-confirmed {
-                background: rgba(70, 240, 167, 0.14);
-                color: var(--primary);
-                border: 1px solid rgba(70, 240, 167, 0.35);
-            }
-            .badge-exposure-medium, .badge-confidence-weak, .badge-review-pending {
-                background: rgba(255, 200, 87, 0.14);
-                color: var(--warning);
-                border: 1px solid rgba(255, 200, 87, 0.35);
-            }
-            .badge-exposure-low, .badge-confidence-unverified, .badge-review-rejected {
-                background: rgba(255, 107, 107, 0.12);
-                color: var(--danger);
-                border: 1px solid rgba(255, 107, 107, 0.35);
-            }
-            .tiny-note {
-                color: var(--muted);
-                font-size: 0.9rem;
-            }
-            div[data-testid="stButton"] > button,
-            div[data-testid="stDownloadButton"] > button {
-                background: #132531;
-                color: var(--text);
-                border: 1px solid #315064;
-                border-radius: 6px;
-                font-weight: 600;
-            }
-            div[data-testid="stButton"] > button:hover,
-            div[data-testid="stDownloadButton"] > button:hover {
-                border-color: var(--primary);
-                color: var(--primary);
-            }
-            input, textarea, select {
-                background: #0d151c !important;
-                color: var(--text) !important;
-                border-color: var(--line) !important;
-            }
-            [data-testid="stDataFrame"] {
-                border: 1px solid var(--line);
-                border-radius: var(--radius);
-                overflow: hidden;
-            }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+    st.html(Path(__file__).with_name("dashboard.css"))
 
 def invalidate_views() -> None:
     st.cache_data.clear()
@@ -226,15 +65,15 @@ def format_review(value: str) -> str:
 
 def exposure_badge(value: str) -> str:
     label = format_exposure(value)
-    return f"<span class='badge badge-exposure-{value}'>{label}</span>"
+    return f"<span class='badge badge-exposure-{escape(value)}'>{escape(label)}</span>"
 
 def confidence_badge(value: str) -> str:
     label = format_confidence(value)
-    return f"<span class='badge badge-confidence-{value}'>{label}</span>"
+    return f"<span class='badge badge-confidence-{escape(value)}'>{escape(label)}</span>"
 
 def review_badge(value: str) -> str:
     label = format_review(value)
-    return f"<span class='badge badge-review-{value}'>{label}</span>"
+    return f"<span class='badge badge-review-{escape(value)}'>{escape(label)}</span>"
 
 def dataframe_from_rows(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(rows) if rows else pd.DataFrame()
@@ -288,14 +127,11 @@ def load_profile_card(user_id: int) -> dict[str, Any]:
     database.init_db()
     return database.get_profile_card(user_id)
 
-def render_hero(demo: bool = False) -> None:
-    st.markdown(
-        f"""<div class="hero">
-            <h1>OSINT · Аналитическая панель</h1>
-            <p>{'Демонстрационный режим' if demo else 'Локальная рабочая база'}</p>
-        </div>""",
-        unsafe_allow_html=True,
-    )
+def render_brand(demo: bool) -> None:
+    with st.sidebar:
+        st.html("""<div class="brand">
+            <span class="brand-mark" aria-hidden="true"></span><div><strong>OSINT</strong><small>Анализ профилей</small></div></div>""")
+        st.caption("Демонстрационный режим" if demo else "Рабочая база · SQLite")
 
 
 def render_metric_card(label: str, value: str, note: str) -> None:
@@ -315,7 +151,7 @@ def style_console_figure(fig, height: int = 340, showlegend: bool | None = None)
         "height": height,
         "paper_bgcolor": "rgba(0,0,0,0)",
         "plot_bgcolor": "#0d151c",
-        "font": {"color": "#e7f2f3", "family": "Consolas, Courier New, monospace"},
+        "font": {"color": "#e7f2f3", "family": "Segoe UI, Arial, sans-serif"},
         "margin": dict(l=10, r=10, t=10, b=10),
         "xaxis": {
             "gridcolor": "#263846",
@@ -365,7 +201,6 @@ def run_maigret_enrichment(user_id: int, username: str) -> None:
 
 def render_sidebar() -> str:
     with st.sidebar:
-        st.markdown("## Навигация")
         if "nav_page" not in st.session_state:
             st.session_state["nav_page"] = "Главная"
         pending_nav_page = st.session_state.pop("pending_nav_page", None)
@@ -374,13 +209,14 @@ def render_sidebar() -> str:
         selected_page = st.radio(
             "Раздел",
             PAGE_OPTIONS,
-            key="nav_page",
+            key="nav_page", label_visibility="collapsed",
         )
         st.markdown("---")
         st.caption("Данные хранятся локально")
         return selected_page
 
 def render_main_page() -> None:
+    st.header("Обзор базы")
     stats = load_dashboard_stats()
     analytics = load_analytics_snapshot()
     osint_snapshot = load_osint_snapshot()
@@ -465,7 +301,6 @@ def render_main_page() -> None:
     for row in osint_snapshot["top_profiles"][:5]:
         username = f"@{row['username']}" if row.get("username") else "[скрыт]"
         with st.container():
-            st.markdown("<div class='profile-card'>", unsafe_allow_html=True)
             meta_cols = st.columns([5, 2])
             with meta_cols[0]:
                 st.markdown(f"**{row.get('first_name') or 'Пользователь'}**  \n{username}")
@@ -481,7 +316,6 @@ def render_main_page() -> None:
                 if st.button("Открыть профиль", key=f"home-open-{row['user_id']}"):
                     open_profile(int(row["user_id"]))
                     st.rerun()
-            st.markdown("</div>", unsafe_allow_html=True)
 
 def render_collection_page() -> None:
     st.markdown("## Сбор данных из Telegram")
@@ -731,7 +565,6 @@ def render_search_page() -> None:
 
     for result in results[:15]:
         username = f"@{result['username']}" if result.get("username") else "[скрыт]"
-        st.markdown("<div class='profile-card'>", unsafe_allow_html=True)
         upper = st.columns([5, 2])
         with upper[0]:
             st.markdown(f"**{result.get('first_name') or 'Пользователь'}**  \n{username}")
@@ -752,7 +585,6 @@ def render_search_page() -> None:
             st.caption(f"Совпавшие термины: {result['matched_terms']}")
         if result.get("site_list"):
             st.caption(f"Площадки: {result['site_list']}")
-        st.markdown("</div>", unsafe_allow_html=True)
 
 def render_profile_page() -> None:
     st.markdown("## Карточка профиля")
@@ -864,7 +696,6 @@ def render_profile_page() -> None:
     if not data["social_accounts"]:
         st.info("Внешние аккаунты пока не найдены.")
     for account in data["social_accounts"]:
-        st.markdown("<div class='profile-card'>", unsafe_allow_html=True)
         st.markdown(f"**{account['site_name']}**  \n{account['profile_url']}")
         st.markdown(
             confidence_badge(str(account.get("confidence_level") or ""))
@@ -897,7 +728,6 @@ def render_profile_page() -> None:
             database.update_social_account_review(int(account["id"]), "pending", "")
             invalidate_views()
             st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown("### Последняя проверка Sherlock")
     if profile.get("sherlock_status"):
@@ -908,54 +738,70 @@ def render_profile_page() -> None:
     else:
         st.info("Sherlock ещё не проверял этот профиль.")
 
-def render_exports_page() -> None:
-    st.markdown("## Экспорт и отчеты")
-    selected_user_id = st.session_state.get("selected_profile_id")
-    left, right = st.columns(2)
-
-    with left:
-        st.markdown("### CSV-экспорты")
-        baseline_path = database.export_baseline_csv()
-        st.download_button("Скачать baseline CSV", data=baseline_path.read_bytes(), file_name=baseline_path.name, mime="text/csv")
-
-        enriched_path = database.export_enriched_csv()
-        st.download_button("Скачать enriched CSV", data=enriched_path.read_bytes(), file_name=enriched_path.name, mime="text/csv")
-
-        osint_report_path = database.export_osint_report_csv()
-        st.download_button("Скачать OSINT-report CSV", data=osint_report_path.read_bytes(), file_name=osint_report_path.name, mime="text/csv")
-
-    with right:
-        st.markdown("### Markdown-отчеты")
-        summary_path = database.export_coursework_report_markdown()
-        st.download_button(
-            "Скачать сводку по курсовой",
-            data=summary_path.read_bytes(),
-            file_name=summary_path.name,
-            mime="text/markdown",
-        )
-
-        if selected_user_id:
-            pdf_download("Скачать PDF карточки", profile_pdf, f"profile-{selected_user_id}.pdf",
-                         load_profile_card(int(selected_user_id)))
-            profile_path = database.export_profile_report_markdown(int(selected_user_id))
-            st.download_button(
-                "Скачать отчет по выбранному профилю",
-                data=profile_path.read_bytes(),
-                file_name=profile_path.name,
-                mime="text/markdown",
-            )
+def export_bytes(kind, user_id=None):
+    """Use a private temporary location for path-based legacy exporters."""
+    writers = {"Базовый CSV": database.export_baseline_csv,
+               "Расширенный CSV": database.export_enriched_csv,
+               "Анализ OSINT": database.export_osint_report_csv,
+               "Сводка по курсовой": database.export_coursework_report_markdown}
+    with TemporaryDirectory(prefix="osint-report-") as directory:
+        target = Path(directory) / "report"
+        if kind == "Карточка профиля" and user_id is not None:
+            database.export_profile_report_markdown(int(user_id), path=target)
         else:
-            st.info("Выбери профиль, чтобы скачать персональный отчет.")
+            writers[kind](path=target)
+        return target.read_bytes()
+
+
+def render_exports_page() -> None:
+    st.header("Экспорт и отчёты")
+    user_id = st.session_state.get("selected_profile_id")
+    formats = {"Базовый CSV": "nlp_dataset.csv", "Расширенный CSV": "nlp_dataset_enriched.csv",
+               "Анализ OSINT": "osint_report.csv", "Сводка по курсовой": "summary_report.md"}
+    if user_id is not None:
+        formats = {"Обезличенная сводка": "summary.pdf", **formats,
+                   "Карточка профиля": f"profile-{int(user_id)}.md",
+                   "Полная карточка": f"profile-{int(user_id)}.pdf"}
+    choice = st.selectbox("Содержимое файла", list(formats))
+    if choice == "Обезличенная сводка":
+        st.caption("В PDF попадут только счётчики выбранной карточки. Имя, ссылки и тексты исключены.")
+    else:
+        st.caption("Файл может содержать персональные данные. Для показа используйте обезличенную сводку.")
+    if user_id is None:
+        st.info("Чтобы скачать персональный отчёт, выберите профиль в разделе «Карточка профиля».")
+    if not st.button("Подготовить файл", type="primary"):
+        return
+    name = formats[choice]
+    try:
+        if name.endswith(".pdf"):
+            card = database.get_profile_card(int(user_id))
+            writer = anonymous_pdf if choice == "Обезличенная сводка" else profile_pdf
+            pdf_download("Скачать " + name, writer, name, card)
+        else:
+            payload = export_bytes(choice, user_id)
+            st.download_button("Скачать " + name, data=payload, file_name=name,
+                               mime="text/csv" if name.endswith(".csv") else "text/markdown",
+                               on_click="ignore")
+    except (OSError, ValueError, KeyError, sqlite3.Error):
+        st.error("Файл не подготовлен. Проверьте доступ к базе и наличие выбранной карточки.")
+
 
 def main() -> None:
     configure_page()
     demo = "--demo" in sys.argv[1:]
-    render_hero(demo)
+    render_brand(demo)
     if demo:
         with st.sidebar:
-            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты", "Лаборатория моделей", "Диагностика"], key="demo_nav")
+            selected = st.radio("Раздел", ["Контрольные пары", "Эксперименты", "Лаборатория моделей",
+                                           "Граф связей", "Диагностика"], key="demo_nav", label_visibility="collapsed")
+            st.html('<div class="mode-note"><b>Автономный режим</b>Только вымышленные профили. '
+                    'Telegram и рабочая база отключены.</div>')
         if selected == "Лаборатория моделей":
             render_lab()
+        elif selected == "Граф связей":
+            st.header("Граф связей")
+            st.caption("Учебный пример из трёх профилей. Наведите курсор на середину линии, чтобы увидеть источник связи.")
+            render_graph(demo_graph(), key="demo_graph")
         elif selected == "Диагностика":
             render_system(demo=True)
         elif selected == "Эксперименты":

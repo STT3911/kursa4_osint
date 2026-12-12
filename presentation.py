@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+from math import isfinite
 from pathlib import Path
 from html import escape
 import networkx as nx
@@ -11,7 +12,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from link_graph import build_link_graph
-from pdf_report import METHOD_NAMES, OUTCOME_NAMES, experiment_pdf, percent, profile_pdf
+from pdf_report import METHOD_NAMES, OUTCOME_NAMES, experiment_pdf, percent, pair_pdf
+from scripts.train_identity_matcher import QWEN_OUTCOMES, decision_metrics
 
 
 ROOT = Path(__file__).resolve().parent
@@ -37,13 +39,49 @@ def read_experiment(name: str) -> tuple[dict, list[dict]]:
     fixture = ROOT / "tests" / "fixtures" / fixture_name
     if hashlib.sha256(fixture.read_bytes()).hexdigest() != report["data_sha256"]:
         raise ValueError("Контрольная сумма выборки отличается от отчёта.")
-    if not report.get("synthetic_only") or report.get("report_version") != 2:
+    if report.get("synthetic_only") is not True or report.get("report_version") != 2:
         raise ValueError("Требуется сохранённый синтетический отчёт версии 2.")
     with fixture.open("r", encoding="utf-8-sig", newline="") as source:
-        rows = [r for r in csv.DictReader(source, delimiter=";") if r["split"] == "test"]
+        records = list(csv.DictReader(source, delimiter=";"))
+    if report["rows_total"] != len(records) or any(row["origin"] != "synthetic" for row in records):
+        raise ValueError("Состав набора данных изменился.")
+    if not isinstance(report["classifier"], str) or not report["classifier"].strip():
+        raise ValueError("Отсутствует название классификатора.")
+    rows = [r for r in records if r["split"] == "test"]
     if [case["pair"] for case in report["cases"]] != list(range(1, len(rows) + 1)):
         raise ValueError("Число или порядок тестовых пар в отчёте не совпадает с выборкой.")
+    validate_cases(report, rows)
     return report, rows
+
+
+def validate_cases(report, rows):
+    labels = [{"1": 1, "0": 0, "unknown": None}[row["label"]] for row in rows]
+    if not labels or any(row["origin"] != "synthetic" for row in rows):
+        raise ValueError("Ожидались синтетические данные.")
+    if labels != [entry["label"] for entry in report["cases"]]:
+        raise ValueError("Эталонные метки не совпадают.")
+    methods = report["methods"]
+    if set(methods) not in ({"rules", "trained"}, {"rules", "trained", "qwen"}):
+        raise ValueError("Неизвестный состав методов.")
+    for key, metrics in methods.items():
+        outcomes = [entry[key] for entry in report["cases"]]
+        if not set(outcomes) <= set(OUTCOME_NAMES):
+            raise ValueError("Неизвестное решение.")
+        if any(metrics[k] != value for k, value in decision_metrics(labels, outcomes).items()):
+            raise ValueError("Сводка и результаты отдельных пар расходятся.")
+    if "qwen" in methods:
+        qwen = methods["qwen"]
+        if (len(qwen["subsequent_pair_seconds"]) + 1 != len(rows)
+                or len(qwen["runtime_by_pair"]) != len(rows)):
+            raise ValueError("Неполные измерения Qwen.")
+        times = [qwen["first_pair_seconds"], *qwen["subsequent_pair_seconds"]]
+        peaks = [entry.get("peak_cuda_allocated_bytes", 0) for entry in qwen["runtime_by_pair"] if entry]
+        if any(type(n) not in (int, float) or not isfinite(n) or n < 0
+               for n in times + [value for value in peaks if value is not None]):
+            raise ValueError("Некорректное время или объём памяти.")
+        for case in report["cases"]:
+            if case["qwen"] != "error" and QWEN_OUTCOMES[case["qwen_verdict"]] != case["qwen"]:
+                raise ValueError("Ответ Qwen расходится с решением.")
 
 
 def pdf_download(label, generate, filename, data, **kwargs):
@@ -53,7 +91,7 @@ def pdf_download(label, generate, filename, data, **kwargs):
         st.warning(f"PDF недоступен ({type(exc).__name__}). Проверьте зависимости ReportLab и matplotlib.")
         return
     st.download_button(label, data=payload, file_name=filename,
-                       mime="application/pdf", width="stretch")
+                       mime="application/pdf", width="stretch", on_click="ignore")
 
 
 def style_chart(fig, height=350):
@@ -73,8 +111,8 @@ def select_experiment(key):
     name = st.selectbox("Эксперимент", list(EXPERIMENTS), key=key)
     try:
         return read_experiment(name)
-    except (OSError, ValueError, KeyError) as exc:
-        st.error(f"Сохранённый эксперимент недоступен ({type(exc).__name__}).")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        st.error(f"Проверка отчёта не пройдена ({type(exc).__name__}). Восстановите JSON и CSV из одной версии проекта.")
         return None
 
 
@@ -91,7 +129,13 @@ def render_experiments():
     cols[1].metric("Тестовых пар", reference["test_pairs"])
     cols[2].metric("Размеченных в тесте", reference["known_labels"])
     cols[3].metric("Без эталонной метки", reference["unknown_labels"])
-    st.info("Синтетические примеры. Точность на реальных профилях этим опытом не измеряется.")
+    if "qwen" in methods:
+        m = methods["qwen"]
+        decisions = m["tp"] + m["fp"] + m["tn"] + m["fn"]
+        st.html(f'<div class="study-note"><strong>Qwen дала {decisions} из {m["known_labels"]} '
+                f'определённых ответов</strong> на размеченных парах. '
+                f'Воздержаний — {m["refusals_known"]}, технических ошибок — {m["errors_known"]}. '
+                'Все примеры вымышлены.</div>')
     fig = go.Figure()
     for key, values in methods.items():
         fig.add_bar(name=method_label(report, key), x=list(METRICS.values()),
@@ -100,7 +144,9 @@ def render_experiments():
                     text=[percent(values.get(metric)) for metric in METRICS], textposition="auto")
     fig.update_layout(barmode="group", yaxis={"range": [0, 1.12], "tickformat": ".0%"})
     st.subheader("Метрики качества и покрытие")
-    st.plotly_chart(style_chart(fig), width="stretch")
+    style_chart(fig, height=355)
+    fig.update_layout(legend=dict(x=0, y=1.03, yanchor="bottom"), margin=dict(t=70))
+    st.plotly_chart(fig, width="stretch")
 
     st.subheader("Решения на размеченных парах")
     columns = {"tp": "Верные совпадения", "fp": "Ложные совпадения", "tn": "Верные различия",
@@ -200,44 +246,128 @@ def demo_graph():
                               "group_name": "Учебный чат", "recorded_at": "synthetic"}])
 
 
+TRUTH = {1: "Один человек", 0: "Разные люди", None: "Не установлено"}
+PAIR_FILTERS = ("Все пары", "Ошибки методов", "Разногласия", "Без эталона")
+SYMBOLS = {"ok": "✓", "wrong": "×", "neutral": "–", "uncertain": "!"}
+
+
+def assessment(label, outcome):
+    if outcome == "error":
+        return "uncertain", "Сбой метода"
+    if outcome == "abstained":
+        return "neutral", "Воздержание"
+    if label is None:
+        return "neutral", "Нет эталона"
+    if (outcome == "match") == bool(label):
+        return "ok", "Верно"
+    return "wrong", "Ложное совпадение" if outcome == "match" else "Пропуск совпадения"
+
+
+def case_indices(report, category):
+    found = []
+    for i, case in enumerate(report["cases"]):
+        results = {case[k] for k in report["methods"]}
+        if (category == "Все пары" or
+                category == "Ошибки методов" and any(assessment(case["label"], v)[0] == "wrong" for v in results) or
+                category == "Разногласия" and {"match", "different"} <= results or
+                category == "Без эталона" and case["label"] is None):
+            found.append(i)
+    return found
+
+
+def pair_data(report, row, i, dataset):
+    case = report["cases"][i]
+    fields = [("Имя", "telegram_name", "account_name"), ("Ник", "telegram_username", "observed_username"),
+              ("Описание", "telegram_bio", "account_bio"), ("Ссылка", "telegram_links", "observed_profile_url")]
+    outcomes = [(method_label(report, k), OUTCOME_NAMES[case[k]], assessment(case["label"], case[k])[1])
+                for k in report["methods"]]
+    results = {case[k] for k in report["methods"]}
+    if case["label"] is None:
+        note = "Для этой пары нет эталона. Определённый ответ нельзя считать верным или ошибочным."
+    elif {"match", "different"} <= results:
+        note = "Методы дали противоположные ответы. Сравните имена и описания в исходных карточках."
+    elif any(assessment(case["label"], v)[0] == "wrong" for v in results):
+        note = "Даже совпадающие имена, ник и общий текст могут принадлежать разным людям." if not case["label"] else (
+            "Один и тот же человек может менять ник или описывать проект на разных языках.")
+    elif results == {"abstained"}:
+        note = "Все методы воздержались. Для решения нужны дополнительные сведения."
+    elif "abstained" in results:
+        note = "Воздержание учитывается отдельно и снижает долю пар с определённым ответом."
+    else:
+        note = "Эталон задан условиями синтетического теста. Результаты получены в сохранённом прогоне."
+    return dict(number=i + 1, dataset=dataset, sha=report["data_sha256"], truth=TRUTH[case["label"]],
+                scenario=SCENARIO_NAMES.get(row.get("scenario"), "Контрольный пример"),
+                platform=row["site_name"] or "Внешний профиль", outcomes=outcomes, note=note,
+                fields=[[title, row[left] or "—", row[right] or "—"] for title, left, right in fields])
+
+
+def comparison_html(data):
+    def cell(value, link):
+        style = "empty" if value == "—" else "link-value" if link else ""
+        return f'<td class="{style}">{escape(value)}</td>'
+    body = "".join(f'<tr><th scope="row">{key}</th>{cell(a, key == "Ссылка")}{cell(b, key == "Ссылка")}</tr>'
+                   for key, a, b in data["fields"])
+    return ('<div class="comparison"><table aria-label="Сравнение полей профилей"><thead><tr>'
+            '<th scope="col">Поле</th><th scope="col">Telegram</th>'
+            '<th scope="col">' + escape(data["platform"]) +
+            '</th></tr></thead><tbody>' + body + '</tbody></table></div>')
+
+
 def render_demo():
-    st.header("Демонстрация сопоставления")
-    st.info("Изолированные вымышленные данные. Сетевые сборщики, Telegram и рабочая база здесь не используются.")
-    selected = select_experiment("demo_experiment")
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.header("Демонстрация сопоставления", width="stretch")
+        blind = st.toggle("Сначала дать свой ответ", key="demo_blind", width="content")
+    a, b = st.columns([1, 1.4], vertical_alignment="center")
+    with a:
+        selected = select_experiment("demo_experiment")
     if selected is None:
         return
     report, rows = selected
-    cases = report["cases"]
-    labels = {1: "Один человек", 0: "Разные люди", None: "Принадлежность не установлена"}
-    i = st.selectbox("Контрольная пара", list(range(len(rows))),
-                     format_func=lambda i: f"№ {i + 1} · {SCENARIO_NAMES.get(rows[i].get('scenario'), labels[cases[i]['label']])}")
-    row, case = rows[i], cases[i]
-    st.caption(f"Эталон: {labels[case['label']]}")
-    left, right = st.columns(2)
-    for col, title, fields in (
-        (left, "Telegram", [("Имя", "telegram_name"), ("Ник", "telegram_username"),
-                            ("Описание", "telegram_bio"), ("Ссылка", "telegram_links")]),
-        (right, "Внешний профиль", [("Имя", "account_name"), ("Ник", "observed_username"),
-                                   ("Описание", "account_bio"), ("Адрес", "observed_profile_url")]),
-    ):
-        with col:
-            st.subheader(title)
-            for label, field in fields:
-                st.caption(label)
-                st.text(row.get(field) or "—")
-    outcomes = []
-    for col, key in zip(st.columns(len(report["methods"])), report["methods"]):
-        value = OUTCOME_NAMES.get(case.get(key), "Нет результата")
-        with col.container(border=True):
-            st.caption(method_label(report, key))
-            st.markdown(f"**{value}**")
-        outcomes.append(f"{method_label(report, key)}: {value}")
-    st.caption("Показаны фактические решения сохранённого прогона. Эталон задан генератором тестовых пар.")
-    data = {"profile": {"first_name": row["telegram_name"], "username": row["telegram_username"],
-                        "bio": row["telegram_bio"]},
-            "social_accounts": [{"site_name": row["site_name"], "profile_url": row["profile_url"],
-                                 "review_status": "pending", "demo_outcomes": "\n".join(outcomes)}],
-            "groups": []}
-    pdf_download("Скачать PDF контрольной пары", profile_pdf, "demo-profile.pdf", data, synthetic=True)
-    st.subheader("Пример графа связей")
-    render_graph(demo_graph(), key="demo_graph")
+    dataset = st.session_state.demo_experiment
+    with b:
+        if blind:
+            category = PAIR_FILTERS[0]
+            st.caption("Сценарии и фильтры скрыты. "
+                       "Для каждой пары выберите один из трёх вариантов.")
+        else:
+            category = st.radio("Показать", PAIR_FILTERS, horizontal=True, key="demo_filter")
+    indices = case_indices(report, category)
+    if not indices:
+        st.info("Таких примеров нет. Переключитесь на «Все пары».")
+        return
+    slot = f"pair_{report['data_sha256'][:10]}_{category}"
+
+    def option(i):
+        title = SCENARIO_NAMES.get(rows[i].get("scenario"), "Контрольный пример")
+        return f"Пара № {i+1}" if blind else f"№ {i + 1} · {title}"
+
+    def step(direction):
+        j = indices.index(st.session_state[slot])
+        st.session_state[slot] = indices[(j + direction) % len(indices)]
+
+    with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+        i = st.selectbox("Контрольная пара", indices, format_func=option, key=slot)
+        st.button("Назад", icon=":material/arrow_back:", on_click=step, args=(-1,),
+                  disabled=len(indices) < 2, key="demo_prev")
+        st.button("Далее", icon=":material/arrow_forward:", on_click=step, args=(1,),
+                  disabled=len(indices) < 2, key="demo_next")
+    case = report["cases"][i]
+    data = pair_data(report, rows[i], i, dataset)
+    st.html(comparison_html(data))
+    if blind:
+        choice = st.radio("Ваш ответ", ["Совпадение", "Разные люди", "Недостаточно данных"],
+                          index=None, horizontal=True, key=f"guess_{slot}_{i}")
+        if choice is None:
+            st.caption("Выберите ответ, чтобы открыть эталон и результаты методов. Ответ не записывается в базу.")
+            return
+        answer = {"Совпадение": "match", "Разные люди": "different", "Недостаточно данных": "abstained"}[choice]
+        st.caption("Ваш ответ · " + assessment(case["label"], answer)[1])
+    summary = ('<div class="match-summary"><h3>Решения методов</h3>'
+               f'<span>Эталон · <strong>{data["truth"]}</strong></span></div>')
+    for key, (name, value, status) in zip(report["methods"], data["outcomes"], strict=True):
+        color = assessment(case["label"], case[key])[0]
+        summary += (f'<div class="verdict"><strong>{escape(name)}</strong><span>{value}</span>'
+                    f'<span class="{color}"><span aria-hidden="true">{SYMBOLS[color]}</span> {status}</span></div>')
+    st.html(summary)
+    st.caption(data["note"])
+    pdf_download("Скачать сравнение в PDF", pair_pdf, f"pair-{i+1}.pdf", data)

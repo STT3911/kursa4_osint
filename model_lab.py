@@ -30,6 +30,9 @@ def benchmark_rows(challenge=True):
         for key in ("user_id", "profile_url", "left_person_id", "right_person_id", "scenario"):
             if {r[key] for r in raw_rows(BASE)} & {r[key] for r in raw_rows(HOLDOUT)}:
                 raise ValueError(f"Challenge overlaps baseline: {key}")
+    if (len(rows) < 5 or {r["label"] for r in rows} != {0, 1}
+            or not {0, 1} <= {r["label"] for r in test}):
+        raise ValueError("Both classes are required for training and ROC analysis")
     return rows, test
 
 

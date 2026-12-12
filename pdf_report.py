@@ -116,6 +116,12 @@ def experiment_pdf(report: dict) -> bytes:
                 rows.append([key, percent(m["precision"]), percent(m["recall"]), m["auc"],
                              f'{m["refusals_unknown"]} / {m["unknown_labels"]}'])
             table(rows, [125, 80, 80, 80, 140])
+            if report.get("changes"):
+                add("Изменения относительно исходных настроек", "heading")
+                add("Тот же тест со всеми признаками, проверкой данных и границами 35 и 65. "
+                    "Разность равна текущему значению за вычетом исходного.")
+                changes = report["changes"]
+                table([list(changes[0])] + [list(row.values()) for row in changes], [128, 95, 119, 160])
         add("Результаты тестовых пар", "table_heading")
         methods = list(report["methods"])
         rows = [["Пара", "Метка"] + [METHOD_NAMES.get(key, key) for key in methods]]
@@ -180,3 +186,17 @@ def anonymous_pdf(data: dict) -> bytes:
         add("Учтены только агрегированные показатели одной карточки. Статус ручной проверки "
             "учитывается отдельно от оценки модели.")
     return _report("Обезличенный отчёт", build)
+
+
+def pair_pdf(data: dict) -> bytes:
+    def build(add, table):
+        add(f"Синтетическая пара № {data['number']} · {data['scenario']}")
+        add(data["dataset"])
+        table([["Поле", "Telegram", data["platform"]], *data["fields"]], [82, 210, 210])
+        add("Эталон — " + data["truth"], "heading")
+        table([["Метод", "Решение", "Сверка с эталоном"], *data["outcomes"]], [160, 165, 177])
+        add(data["note"])
+        add("Ответы взяты из сохранённого эксперимента. Данные вымышлены. "
+            "Оценка на реальных профилях требует отдельной проверки.")
+        add("SHA-256 набора — " + data["sha"])
+    return _report("Сравнение профилей", build)

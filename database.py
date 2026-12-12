@@ -1301,7 +1301,8 @@ def get_osint_analysis_snapshot() -> dict:
 
 def export_profile_report_markdown(user_id: int, path: Path | None = None) -> Path:
     init_db()
-    PROFILE_REPORTS_DIR.mkdir(exist_ok=True)
+    if path is None:
+        PROFILE_REPORTS_DIR.mkdir(exist_ok=True)
     data = get_profile_card(user_id)
     profile = data["profile"]
     username = profile["username"] or "hidden"
