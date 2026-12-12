@@ -118,6 +118,46 @@ def select_experiment(key):
         return None
 
 
+def render_link_check():
+    from qwen_identity import PROMPT_VERSION, record, validate_response
+    from scripts.check_profile_links import pair, response
+
+    st.header("Проверка прямой ссылки")
+    st.caption(f"Версия {PROMPT_VERSION}. Учебный пример с заданным ответом. "
+               "Сеть, рабочая база и генерация Qwen отключены.")
+    left, right = pair()
+    route = st.radio("Условия проверки", ["Прямая ссылка", "Ссылка отсутствует",
+                                        "Чужой адрес", "Ник не подтверждён", "Ошибка цитирования"],
+                     key="link_scenario", horizontal=True)
+    candidate = response()
+    if route == "Ссылка отсутствует":
+        left["links"] = ""
+    elif route == "Чужой адрес":
+        left["links"] = "https://profiles.example/@other-team"
+    elif route == "Ник не подтверждён":
+        right["observed_username"] = ""
+    elif route == "Ошибка цитирования":
+        candidate["matches"][0]["right_quote"] = "Another project"
+    a, b = record(left, telegram=True), record(right)
+    data = {"platform": "Example", "fields": [
+        ["Имя", a["name"], b["name"]], ["Ник", a["username"], b["username"] or "—"],
+        ["Описание", a["bio"], b["bio"]], ["Ссылка", a["links"] or "—", right["observed_profile_url"]]]}
+    st.html(comparison_html(data))
+    st.caption("Во всех сценариях на вход подаётся одинаковый вердикт «Вероятное совпадение». "
+               "Меняются исходные поля или дословность цитаты.")
+    try:
+        result = validate_response(json.dumps(candidate), a, b, observed_url=right["observed_profile_url"])
+    except ValueError:
+        st.error("Ответ отклонён. В правой карточке нет цитаты «Another project». "
+                 "Этот сбой не считается различием профилей.")
+    else:
+        if result["verdict"] == "likely_same_person":
+            st.success("Вердикт сохранён. Адрес ссылки совпадает с адресом карточки и наблюдаемым ником.")
+        else:
+            st.warning("Недостаточно данных. Одного сходства описаний для уверенного вывода мало.")
+    st.caption("Совпадение ссылки само по себе не доказывает владение аккаунтом.")
+
+
 def render_holdout():
     st.header("Проверка на 16 сценариях")
     st.caption("Тест на вымышленных профилях. Прогнозы получены до сверки с файлом эталонов. "
@@ -127,8 +167,8 @@ def render_holdout():
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
         st.error("Проверка данных не пройдена. Восстановите примеры и прогнозы из одной версии проекта.")
         return
-    st.info("Уверенное совпадение у модуля Qwen требует прямой ссылки на подтверждённый профиль "
-            "GitHub. В тесте задана площадка Example, поэтому такой ответ здесь невозможен.")
+    st.info("В сохранённом прогоне версии 4 для совпадения требовалась ссылка на профиль "
+            "GitHub. Площадка Example исключала такой ответ. Результаты версии 5 здесь не учитываются.")
     cols = st.columns(3)
     cols[0].metric("Пар с эталоном", report["known"])
     cols[1].metric("Без эталона", report["pairs"] - report["known"])

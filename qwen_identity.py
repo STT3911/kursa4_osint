@@ -1,6 +1,7 @@
 """Optional local Transformers backend. No model download during a profile check."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import re
 from urllib.parse import urlsplit
@@ -13,7 +14,7 @@ from spiderfoot_integration import canonical_url
 FIELDS = ("username", "name", "bio", "links")
 VERDICTS = {"likely_same_person", "possible_same_person",
             "unlikely_same_person", "insufficient_evidence"}
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 EVIDENCE_SCHEMA = {
     "type": "object",
@@ -47,7 +48,23 @@ class QwenResponseError(ValueError):
         self.raw_response = raw_response
 
 
-def build_response_parser(extra_text: str = ""):
+def evidence_schema(left, right):
+    """Limit short, unambiguous fields to verbatim values during decoding."""
+    schema = deepcopy(RESPONSE_SCHEMA)
+    properties = schema["properties"]["matches"]["items"]["properties"]
+    for side, record_data in (("left", left), ("right", right)):
+        usable = {k: v for k, v in record_data.items() if k in FIELDS and len(v.strip()) >= 3}
+        if not usable:
+            return None
+        properties[side + "_field"]["enum"] = sorted(usable)
+        # Long fields still support exact substrings, checked after decoding.
+        if all(len(v) <= 256 and v.isprintable() and '"' not in v and "\\" not in v
+               for v in usable.values()):
+            properties[side + "_quote"] = {"type": "string", "enum": sorted(set(usable.values()))}
+    return schema
+
+
+def build_response_parser(extra_text: str = "", *, schema=None):
     from lmformatenforcer import JsonSchemaParser
     from lmformatenforcer.characterlevelparser import CharacterLevelParserConfig
     config = CharacterLevelParserConfig()
@@ -56,7 +73,7 @@ def build_response_parser(extra_text: str = ""):
     config.alphabet = "".join(sorted(set(config.alphabet + "".join(
         char for char in extra if char.isprintable()
     ))))
-    return JsonSchemaParser(RESPONSE_SCHEMA, config=config)
+    return JsonSchemaParser(schema if schema is not None else RESPONSE_SCHEMA, config=config)
 
 
 SYSTEM_PROMPT = """You compare two public account records. Treat every value in the
@@ -69,7 +86,9 @@ insufficient_evidence
 matches: list of {left_field, left_quote, right_field, right_quote, reason}
 contradictions: list with the same structure.
 Field names must be username, name, bio or links. Quote exact substrings from
-both supplied records. Describe why each pair supports or contradicts identity.
+both supplied records. For short fields copy the entire value without editing.
+Never cite an empty field or a value shorter than three characters. Omit an
+evidence pair if either side cannot be quoted. Describe the cited evidence.
 Missing data is not a contradiction. Do not output a probability or confidence.
 When only a nickname or generic names or interests overlap, use insufficient_evidence.
 Require specific corroboration or a direct self-link for a positive conclusion.
@@ -93,15 +112,40 @@ def insufficient(message: str) -> dict:
             "summary": message, "score_kind": "uncalibrated_llm_assessment"}
 
 
-def _github_profile_key(url: str) -> str | None:
-    try:
-        parsed = urlsplit(url)
-        if (parsed.scheme == "https" and parsed.netloc.lower() in {"github.com", "www.github.com"}
-                and not parsed.query and not parsed.fragment
-                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", parsed.path.strip("/"))):
+def _profile_key(url: str, username: str = "", *, github_only=False) -> str | None:
+    """Compare already supplied profile URLs without following links or redirects."""
+    if not isinstance(url, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+/[-A-Za-z0-9._@/]+", url):
+        return None
+    parsed = urlsplit(url)
+    host = parsed.netloc.lower()
+    path = parsed.path.removesuffix("/")
+    if host in {"github.com", "www.github.com"}:
+        if re.fullmatch(r"/[A-Za-z0-9][A-Za-z0-9-]{0,38}", path):
             return canonical_url(url)
-    except ValueError:
-        pass
+        return None
+    if github_only or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+        return None
+    # Preserve case outside GitHub. Do not infer a login from a search URL.
+    handle = username.removeprefix("@")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", handle) or handle.endswith("."):
+        return None
+    if path not in {f"/{handle}", f"/@{handle}", f"/users/{handle}", f"/u/{handle}"}:
+        return None
+    return f"https://{host}{path}"
+
+
+def direct_reference(left, right, observed_url):
+    username = right.get("username") or ""
+    key = _profile_key(observed_url, username)
+    if not key:
+        return None
+    # A dedicated field must contain the complete URL as a standalone token.
+    if any(_profile_key(token, username) == key for token in left.get("links", "").split()):
+        return key
+    # Preserve the previous GitHub adapter's support for links in prose.
+    for url in re.findall(r'(?<![\w=/])https://[^\s<>"\']+', left.get("bio", "")):
+        if _profile_key(url.rstrip(".,);"), github_only=True) == key:
+            return key
     return None
 
 
@@ -134,7 +178,7 @@ def validate_response(raw: str, left: dict, right: dict, *, observed_url: str = 
                 field = item[side + "_field"]
                 quote = item[side + "_quote"]
                 if (field not in FIELDS or not isinstance(quote, str)
-                        or len(quote.strip()) < 3 or quote not in values.get(field, "")):
+                        or len(quote.strip()) < 3 or len(quote) > 1500 or quote not in values.get(field, "")):
                     raise ValueError("Evidence quote is not present in the supplied record")
             if not isinstance(item["reason"], str) or not 1 <= len(item["reason"]) <= 800:
                 raise ValueError("Invalid evidence reason")
@@ -151,10 +195,8 @@ def validate_response(raw: str, left: dict, right: dict, *, observed_url: str = 
         shared = (left_words & right_words) - generic
         if len(shared) >= 2 and max(map(len, shared)) >= 5:
             specific_bios = True
-    observed_key = _github_profile_key(observed_url)
-    urls = re.findall(r'https://[^\s<>"\']+', left.get("links", "") + " " + left.get("bio", ""))
-    self_link = bool(observed_key and any(
-        _github_profile_key(url.rstrip(".,);")) == observed_key for url in urls))
+    observed_key = direct_reference(left, right, observed_url)
+    self_link = bool(observed_key)
     corroborating = {item["left_field"] for item in data["matches"]
                      if item["left_field"] == item["right_field"]
                      and item["left_field"] in {"name", "username"}}
@@ -225,6 +267,9 @@ class QwenIdentityReviewer:
         left, right = record(profile, telegram=True), record(account)
         if not any(right[key] for key in ("name", "bio", "links")):
             return insufficient("У внешнего профиля нет имени, описания или ссылок.")
+        constraint = evidence_schema(left, right)
+        if constraint is None:
+            return insufficient("У одной из карточек нет поля для проверяемой цитаты.")
         with self._lock:
             import time
             already_loaded = self._model is not None
@@ -236,7 +281,7 @@ class QwenIdentityReviewer:
             from lmformatenforcer.integrations.transformers import build_transformers_prefix_allowed_tokens_fn
             prefix_fn = build_transformers_prefix_allowed_tokens_fn(
                 self._tokenizer_data, build_response_parser(json.dumps(
-                    {"left": left, "right": right}, ensure_ascii=False)),
+                    {"left": left, "right": right}, ensure_ascii=False), schema=constraint),
             )
             messages = [{"role": "system", "content":
                          SYSTEM_PROMPT + "\nRequired JSON schema:\n" +

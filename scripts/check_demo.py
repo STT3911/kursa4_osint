@@ -9,13 +9,17 @@ def main():
     import psutil
     import streamlit_app
     from presentation import read_experiment
-    from pdf_report import experiment_pdf
+    from pdf_report import experiment_pdf, holdout_pdf
+    from scripts.check_profile_links import checks
+    from scripts.holdout import bundled_report
     if tuple(map(int, version("streamlit").split(".")[:2])) < (1, 52):
         raise SystemExit("Streamlit >=1.52 required")
     report, _ = read_experiment("Расширенная выборка")
     if not experiment_pdf(report).startswith(b"%PDF-"):
         raise SystemExit("PDF failed")
-    print("Demo ready")
+    if not holdout_pdf(bundled_report()).startswith(b"%PDF-"):
+        raise SystemExit("Holdout PDF failed")
+    print(f"Demo ready. Profile link checks: {checks()}")
 
 
 if __name__ == "__main__":
