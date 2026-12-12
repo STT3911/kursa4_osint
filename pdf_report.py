@@ -23,7 +23,7 @@ def _report(title, build):
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     fonts = Path(get_data_path()) / "fonts" / "ttf"
     with _FONT_LOCK:
@@ -58,17 +58,21 @@ def _report(title, build):
     def add(value, style="body"):
         story.append(paragraph(value, style))
 
-    def table(rows, widths):
+    def table(rows, widths, *, heading=None):
         result = Table([[paragraph(cell, "cell") for cell in row] for row in rows],
                        colWidths=widths, repeatRows=1, hAlign="LEFT")
         result.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d8ebe7")),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f1f5f7")]),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
         ]))
-        story.extend([result, Spacer(1, 8)])
+        if heading:
+            story.append(KeepTogether([paragraph(heading, "table_heading"), result]))
+        else:
+            story.append(result)
+        story.append(Spacer(1, 8))
 
     def footer(canvas, doc):
         canvas.saveState()
@@ -122,15 +126,33 @@ def experiment_pdf(report: dict) -> bytes:
                     "Разность равна текущему значению за вычетом исходного.")
                 changes = report["changes"]
                 table([list(changes[0])] + [list(row.values()) for row in changes], [128, 95, 119, 160])
-        add("Результаты тестовых пар", "table_heading")
+        else:
+            rows = [["Метод", "Precision", "Recall", "Отказы без метки", "Ошибки без метки"]]
+            for key, m in report["methods"].items():
+                name = report["classifier"] if key == "trained" else METHOD_NAMES.get(key, key)
+                rows.append([name, percent(m["precision"]), percent(m["recall"]),
+                             f'{m["refusals_unknown"]} / {m["unknown_labels"]}', m["errors_unknown"]])
+            table(rows, [125, 70, 65, 120, 122], heading="Точность, полнота и пары без эталона")
+            if "qwen" in report["methods"]:
+                qwen = report["methods"]["qwen"]
+                elapsed = [qwen["first_pair_seconds"], *qwen["subsequent_pair_seconds"]]
+                add("Локальная модель Qwen3-8B", "heading")
+                add(f'Определённых ответов на размеченных парах — '
+                    f'{sum(qwen[k] for k in ("tp", "tn", "fp", "fn"))} из {qwen["known_labels"]}. '
+                    f'Первая пара с загрузкой — {elapsed[0]:.1f} с. '
+                    f'Суммарное время по {len(elapsed)} парам — {sum(elapsed):.1f} с.')
+                add("Время взято из сохранённого прогона. Если сведений недостаточно, "
+                    "обработка может завершиться до генерации ответа.")
         methods = list(report["methods"])
-        rows = [["Пара", "Метка"] + [METHOD_NAMES.get(key, key) for key in methods]]
+        names = [report["classifier"] if key == "trained" else METHOD_NAMES.get(key, key) for key in methods]
+        rows = [["Пара", "Метка", *names]]
         for case in report["cases"]:
             label = {1: "Один", 0: "Разные", None: "Неизвестно"}[case["label"]]
             rows.append([case["pair"], label] +
                         [OUTCOME_NAMES.get(case.get(key), "—") for key in methods])
-        table(rows, [50, 75] + [380 / len(methods)] * len(methods))
-    return _report("Экспериментальная оценка сопоставления", build)
+        table(rows, [50, 75] + [380 / len(methods)] * len(methods),
+              heading="Результаты тестовых пар")
+    return _report("Оценка сопоставления профилей", build)
 
 
 def profile_pdf(data: dict, *, synthetic: bool = False) -> bytes:

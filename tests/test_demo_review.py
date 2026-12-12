@@ -89,6 +89,18 @@ class DemoTests(TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(len(app.get("plotly_chart")), 1)
 
+    def test_lab_threshold_tradeoff_is_reproducible(self):
+        from lab_view import FEATURE_NAMES, lab_results
+        from pdf_report import experiment_pdf
+        _, result, _ = lab_results(True, tuple(FEATURE_NAMES), (50, 50), True)
+        logistic = result["methods"]["LogisticRegression"]
+        self.assertEqual((logistic["fp"], logistic["known_labels"]), (4, 12))
+        change = next(row for row in result["changes"] if row["Алгоритм"] == "LogisticRegression")
+        self.assertEqual(change["Δ F1, п. п."], 41.67)
+        self.assertEqual(change["Δ покрытия, п. п."], 75.0)
+        self.assertEqual(change["Δ ложных совпадений"], 3)
+        self.assertTrue(experiment_pdf(result).startswith(b"%PDF-"))
+
     def test_lab_baseline_and_reset_preserve_test(self):
         app = AppTest.from_function(launch_demo, default_timeout=45).run()
         app.radio(key="demo_nav").set_value("Лаборатория моделей").run()
