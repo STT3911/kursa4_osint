@@ -162,13 +162,17 @@ def render_holdout():
     st.header("Проверка на 16 сценариях")
     st.caption("Тест на вымышленных профилях. Прогнозы получены до сверки с файлом эталонов. "
                "Сценарии отличаются от обучающих и уже использовались в лаборатории.")
+    version = st.radio("Версия проверки Qwen", [5, 4], horizontal=True, key="holdout_version")
     try:
-        report = bundled_report()
+        report = bundled_report(version)
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
         st.error("Проверка данных не пройдена. Восстановите примеры и прогнозы из одной версии проекта.")
         return
-    st.info("В сохранённом прогоне версии 4 для совпадения требовалась ссылка на профиль "
-            "GitHub. Площадка Example исключала такой ответ. Результаты версии 5 здесь не учитываются.")
+    if version == 4:
+        st.info("Для совпадения требовалась прямая ссылка на GitHub. Все карточки относятся к Example.")
+    else:
+        st.info("В версии 5 учитываются прямые ссылки и на другие площадки. "
+                "Во всех 16 примерах поле ссылок пустое. Сильное совпадение исключено.")
     cols = st.columns(3)
     cols[0].metric("Пар с эталоном", report["known"])
     cols[1].metric("Без эталона", report["pairs"] - report["known"])
@@ -202,7 +206,7 @@ def render_holdout():
     st.caption("Первые пять показателей относятся к размеченным парам. Последние два столбца показывают "
                "отказы и сбои на примерах без эталона. Интервалы предполагают независимые испытания. "
                "Точность на реальных людях по этим данным оценить нельзя.")
-    pdf_download("Скачать отчёт по 16 сценариям", holdout_pdf, "holdout.pdf", report)
+    pdf_download("Скачать отчёт по 16 сценариям", holdout_pdf, f"holdout-v{version}.pdf", report)
 
 
 def render_experiments():

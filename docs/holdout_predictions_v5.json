@@ -1,0 +1,110 @@
+{
+  "protocol": {
+    "version": 1,
+    "origin": "synthetic",
+    "observations_sha256": "0ed9bd82035608c5ff678d797a7b6ccc3427e258b08fd735fd437d5b4c12d71f",
+    "train_sha256": "b2674190f6ce46ade9e353eac73c7030cd790820caa9048ba7a063a6d0896098",
+    "sklearn": "1.7.2",
+    "train_pairs": 64,
+    "prompt_version": 5,
+    "model": "qwen3-8b"
+  },
+  "predictions": {
+    "p001": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p002": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p003": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p004": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "match",
+      "qwen": "abstained"
+    },
+    "p005": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p006": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p007": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "match",
+      "qwen": "abstained"
+    },
+    "p008": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p009": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p010": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p011": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p012": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "different",
+      "qwen": "abstained"
+    },
+    "p013": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p014": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p015": {
+      "nickname": "match",
+      "rules": "abstained",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    },
+    "p016": {
+      "nickname": "different",
+      "rules": "different",
+      "logistic": "abstained",
+      "qwen": "abstained"
+    }
+  }
+}

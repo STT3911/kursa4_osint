@@ -27,7 +27,10 @@ OBS = ("pair_id", "origin", "user_id", "telegram_name", "telegram_username", "te
        "telegram_links", "site_name", "observed_profile_url", "observed_username",
        "account_name", "account_bio", "source")
 TRUTH = ("pair_id", "left_person_id", "right_person_id", "label", "basis")
-RUN_HASH = "ee8807920c553075a9c121789340a62f0b00ff620bdca4642e2b0bb06577de16"
+RUNS = {
+    4: ("holdout_predictions.json", "ee8807920c553075a9c121789340a62f0b00ff620bdca4642e2b0bb06577de16"),
+    5: ("holdout_predictions_v5.json", "594a1647cc0e76ac927872b4aef0e62ed98d78b777e9c02f0c410c0185ac2d3d"),
+}
 BASE_HASH = "b2674190f6ce46ade9e353eac73c7030cd790820caa9048ba7a063a6d0896098"
 EXAMPLE_HASH = "50842429c830cd49ca83da92d4dccb98c29c4ce520ea7cee100e3b510b29c596"
 LABELS = {"1": 1, "0": 0, "unknown": None}
@@ -235,13 +238,17 @@ def assess(folder, expected):
     return evaluate_run(payload, rows, origin, labels, obs_hash, truth_hash)
 
 
-def bundled_report():
+def bundled_report(version=4):
     """Rebuild the public example using only tracked synthetic data."""
     data = example_rows()
     rows = {r["pair_id"]: r for r in data}
-    payload = (ROOT / "docs" / "holdout_predictions.json").read_bytes()
-    if hashlib.sha256(payload).hexdigest() != RUN_HASH:
-        raise ValueError("Изменены решения методов.")
+    if version not in RUNS:
+        raise ValueError("Нет сохранённого прогона для этой версии.")
+    name, expected = RUNS[version]
+    payload = (ROOT / "docs" / name).read_bytes()
+    if (hashlib.sha256(payload).hexdigest() != expected
+            or json.loads(payload)["protocol"]["prompt_version"] != version):
+        raise ValueError("Изменены решения методов или версия проверки.")
     return evaluate_run(payload, rows, "synthetic", [LABELS[r["label"]] for r in data],
                         hashlib.sha256(csv_bytes(data, OBS)).hexdigest(),
                         hashlib.sha256(csv_bytes(data, TRUTH)).hexdigest())
@@ -263,6 +270,7 @@ def evaluate_run(payload, rows, origin, labels, obs_hash, truth_hash):
     gaps = sum(bool(evidence_gap(_row_profile(r), _row_account(r))) for r in rows.values())
     observed = sum(bool(r["observed_username"]) for r in rows.values())
     return {"version": 1, "origin": origin, "pairs": len(rows),
+            "prompt_version": protocol.get("prompt_version"),
             "observed_usernames": observed, "insufficient_inputs": gaps,
             "known": sum(label is not None for label in labels),
             "predictions_sha256": hashlib.sha256(payload).hexdigest(), "truth_sha256": truth_hash,

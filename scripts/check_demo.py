@@ -17,8 +17,9 @@ def main():
     report, _ = read_experiment("Расширенная выборка")
     if not experiment_pdf(report).startswith(b"%PDF-"):
         raise SystemExit("PDF failed")
-    if not holdout_pdf(bundled_report()).startswith(b"%PDF-"):
-        raise SystemExit("Holdout PDF failed")
+    for version_id in (4, 5):
+        if not holdout_pdf(bundled_report(version_id)).startswith(b"%PDF-"):
+            raise SystemExit(f"Holdout v{version_id} PDF failed")
     print(f"Demo ready. Profile link checks: {checks()}")
 
 

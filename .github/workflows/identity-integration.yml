@@ -36,3 +36,15 @@ jobs:
         run: python -m compileall -q -x "[.]demo-venv" .
       - name: Test integrations without network, model weights or Telegram
         run: python -m unittest discover -s tests -v
+      - name: Build and verify Windows demo
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        run: python scripts/build_windows.py
+      - name: Save portable Windows demo
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OSINT-Windows
+          path: dist/OSINT-Windows.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

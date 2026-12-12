@@ -119,6 +119,21 @@ class HoldoutTests(TestCase):
             self.assertEqual(actual["methods"][key], saved["methods"][key])
         self.assertIn("qwen", saved["methods"])
 
+    def test_same_observations_and_baselines_across_versions(self):
+        old, current = h.bundled_report(4), h.bundled_report(5)
+        self.assertEqual((old["prompt_version"], current["prompt_version"]), (4, 5))
+        self.assertEqual(old["truth_sha256"], current["truth_sha256"])
+        for method in ("nickname", "rules", "logistic"):
+            self.assertEqual(old["methods"][method], current["methods"][method])
+        self.assertEqual(old["methods"]["qwen"]["errors"], 3)
+        result = current["methods"]["qwen"]
+        self.assertEqual((result["errors"], result["refusals_known"], result["refusals_unknown"]), (0, 12, 4))
+        self.assertIsNone(result["precision"])
+        with self.assertRaises(ValueError):
+            h.bundled_report(6)
+        with patch.dict(h.RUNS, {5: h.RUNS[4]}), self.assertRaises(ValueError):
+            h.bundled_report(5)
+
     def test_demo_shows_only_bundled_results_and_pdf(self):
         from streamlit.testing.v1 import AppTest
         def launch_demo():
@@ -134,6 +149,10 @@ class HoldoutTests(TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(len(app.dataframe[0].value), 4)
             self.assertEqual(len(app.get("download_button")), 1)
+            self.assertEqual(app.radio(key="holdout_version").value, 5)
+            self.assertEqual(app.dataframe[1].value.iloc[-1]["Сбои"], 0)
+            app.radio(key="holdout_version").set_value(4).run()
+            self.assertEqual(app.dataframe[1].value.iloc[-1]["Сбои"], 1)
             app.radio(key="holdout_metric").set_value("Точность совпадений").run()
             self.assertFalse(app.exception)
             self.assertEqual(app.dataframe[0].value.iloc[1]["Точность совпадений"], "—")
