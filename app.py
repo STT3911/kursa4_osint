@@ -12,6 +12,7 @@ from tkinter.scrolledtext import ScrolledText
 
 import database
 from config import env_first, load_env_file
+from desktop_theme import DesktopTheme
 from ai_classifier import ProfileClassifier, load_training_report
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
@@ -38,6 +39,7 @@ class OSINTApp(tk.Tk):
         self.title("OSINT Desktop")
         self.geometry("1200x760")
         self.minsize(1024, 700)
+        self.desktop_theme = DesktopTheme(self)
 
         database.init_db()
         self.event_queue: queue.Queue[dict] = queue.Queue()
@@ -98,6 +100,7 @@ class OSINTApp(tk.Tk):
         self.link_graph_data: dict | None = None
 
         self._build_ui()
+        self.desktop_theme.style_widgets(self)
         if self.profile_classifier.disabled_reason:
             self._append_log("Классификатор профиля: " + self.profile_classifier.disabled_reason)
             self._append_log("Для классификации профиля используются правила.")
@@ -157,13 +160,13 @@ class OSINTApp(tk.Tk):
 
         button_row = ttk.Frame(self.collect_tab)
         button_row.pack(fill="x", pady=(12, 8))
-        ttk.Button(button_row, text="Запустить сбор", command=self.start_collection).pack(side="left")
-        ttk.Button(button_row, text="Проверить профиль", command=self.start_profile_lookup).pack(side="left", padx=8)
-        ttk.Button(button_row, text="Отменить сбор", command=self.collection_cancel.set).pack(side="left")
-        ttk.Button(button_row, text="Экспорт baseline CSV", command=self.export_baseline).pack(side="left", padx=8)
-        ttk.Button(button_row, text="Экспорт enriched CSV", command=self.export_enriched).pack(side="left", padx=8)
-        ttk.Button(button_row, text="Экспорт OSINT-отчёта", command=self.export_osint_report).pack(side="left", padx=8)
-        ttk.Button(button_row, text="Сводка", command=self.export_summary).pack(side="left", padx=8)
+        ttk.Button(button_row, text="Запустить сбор", style="Start.TButton", command=self.start_collection).pack(side="left")
+        ttk.Button(button_row, text="Проверить профиль", style="Primary.TButton", command=self.start_profile_lookup).pack(side="left", padx=8)
+        ttk.Button(button_row, text="Отменить сбор", style="Secondary.TButton", command=self.collection_cancel.set).pack(side="left")
+        ttk.Button(button_row, text="Экспорт baseline CSV", style="Primary.TButton", command=self.export_baseline).pack(side="left", padx=8)
+        ttk.Button(button_row, text="Экспорт enriched CSV", style="Export.TButton", command=self.export_enriched).pack(side="left", padx=8)
+        ttk.Button(button_row, text="OSINT-отчёт", style="Report.TButton", command=self.export_osint_report).pack(side="left", padx=8)
+        ttk.Button(button_row, text="Сводка", style="Secondary.TButton", command=self.export_summary).pack(side="left", padx=8)
 
         stats_frame = ttk.LabelFrame(self.collect_tab, text="Статистика", padding=12)
         stats_frame.pack(fill="x", pady=(0, 8))
