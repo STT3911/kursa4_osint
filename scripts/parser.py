@@ -1,6 +1,8 @@
 import argparse
 import asyncio
 import getpass
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,17 +43,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=env_first("TELEGRAM_SESSION") or "osint_session",
         help="Telethon session name.",
     )
-    parser.add_argument("--authorize", action="store_true", help="Authorize a session without collecting profiles.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--web", action="store_true", help="Authorize Telegram and open the local Streamlit app.")
+    mode.add_argument("--authorize", action="store_true", help="Authorize a session without collecting profiles.")
     return parser
 
 def main() -> int:
     configure_console_output()
     args = build_parser().parse_args()
+    if args.web and sys.stdin.isatty():
+        args.api_id = args.api_id or getpass.getpass("Telegram API ID (ввод скрыт): ").strip()
+        args.api_hash = args.api_hash or getpass.getpass("Telegram API Hash (ввод скрыт): ").strip()
+
     async def prompt(field: str) -> str | None:
         if not sys.stdin.isatty():
             return None
         if field == "phone":
-            return input("Номер телефона с кодом страны: ")
+            return getpass.getpass("Номер телефона с кодом страны: ")
         label = "Код входа из Telegram: " if field == "code" else "Пароль двухэтапной проверки: "
         return getpass.getpass(label)
 
@@ -85,8 +93,20 @@ def main() -> int:
             pass
 
     try:
-        if args.authorize:
+        if args.authorize or args.web:
             asyncio.run(authorize())
+            if args.web:
+                # Close the interactive client before Streamlit acquires the session.
+                env = dict(os.environ, TELEGRAM_API_ID=args.api_id, TELEGRAM_API_HASH=args.api_hash,
+                           TELEGRAM_SESSION=args.session, STREAMLIT_BROWSER_GATHER_USAGE_STATS="false")
+                print("Вход выполнен. Откройте http://127.0.0.1:8519", flush=True)
+                return subprocess.call(
+                    [sys.executable, "-m", "streamlit", "run",
+                     str(Path(__file__).resolve().parents[1] / "streamlit_app.py"),
+                     "--server.address=127.0.0.1", "--server.port=8519",
+                     "--server.headless=true", "--server.fileWatcherType=none"],
+                    env=env,
+                )
             return 0
         asyncio.run(
             collector.collect_group(

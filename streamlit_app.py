@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sqlite3
 from html import escape
 from tempfile import TemporaryDirectory
@@ -16,10 +15,11 @@ import streamlit as st
 import database
 from maigret_integration import is_maigret_available, process_maigret_check
 from spiderfoot_integration import is_spiderfoot_available, process_spiderfoot_check
-from local_identity_review import process_qwen_review, format_review as format_model_review
+from local_identity_review import add_github_candidate, process_qwen_review, format_review as format_model_review
 from nlp_search_engine import NLPSearchEngine
 from sherlock_integration import is_sherlock_available, process_username_check
 from telegram_service import TelegramCollector
+from config import env_first
 from link_graph import get_link_analysis
 from pdf_report import anonymous_pdf, profile_pdf
 from system_view import render_system, history
@@ -320,24 +320,48 @@ def render_main_page() -> None:
 
 def render_collection_page() -> None:
     st.markdown("## Сбор данных из Telegram")
-    st.caption("Интерфейс использует существующий backend и после сбора сразу запускает обработку очереди Sherlock.")
-
+    mode = st.radio("Что собрать", ["Один профиль", "Группа"], horizontal=True)
+    single = mode == "Один профиль"
+    st.caption("Профиль сохранится в локальной базе. Внешние проверки можно запустить из карточки."
+               if single else "После сбора группы будет обработана очередь Sherlock.")
+    api_id = env_first("TELEGRAM_API_ID", "TG_API_ID")
+    api_hash = env_first("TELEGRAM_API_HASH", "TG_API_HASH")
+    session_name = env_first("TELEGRAM_SESSION") or "osint_session"
+    if "--login" in sys.argv[1:]:
+        from web_login import credentials
+        api_id, api_hash, session_name = credentials()
     with st.form("collect_form"):
-        col1, col2 = st.columns(2)
-        with col1:
-            api_id = st.text_input("API ID", value=os.getenv("TELEGRAM_API_ID", ""))
-            session_name = st.text_input("Session", value=os.getenv("TELEGRAM_SESSION", "osint_session"))
-            group_name = st.text_input("Группа", value="rabota_chaty1")
-        with col2:
-            api_hash = st.text_input("API Hash", value=os.getenv("TELEGRAM_API_HASH", ""), type="password")
+        if not (api_id and api_hash):
+            st.info("Для первого входа запустите в терминале проекта python scripts/parser.py --web.")
+            api_id = st.text_input("API ID", type="password")
+            api_hash = st.text_input("API Hash", type="password")
+        if single:
+            target = st.text_input("Ссылка t.me, @ник или ID профиля", key="telegram_profile")
+        else:
+            target = st.text_input("Группа", key="telegram_group")
             limit_new_users = st.number_input("Лимит новых профилей", min_value=1, max_value=5000, value=100, step=10)
-        submit = st.form_submit_button("Запустить сбор")
-
-    log_placeholder = st.empty()
-    progress_placeholder = st.empty()
-
-    st.caption("Для первого входа откройте Tkinter и используйте то же имя сессии.")
+        submit = st.form_submit_button("Получить профиль" if single else "Запустить сбор")
     if submit:
+        st.session_state.pop("collected_user_id", None)
+    if submit and not target.strip().lstrip("@"):
+        st.warning("Укажите профиль или группу Telegram.")
+    elif submit and not (api_id.strip().isdecimal() and api_hash.strip()):
+        st.warning("Укажите API ID и API Hash или войдите через терминал.")
+    elif submit and single:
+        collector = TelegramCollector(api_id=api_id, api_hash=api_hash, session_name=session_name)
+        with st.spinner("Загружаем профиль Telegram…"):
+            try:
+                result = asyncio.run(collector.collect_profile(target.strip()))
+            except Exception as exc:
+                st.error(f"Не удалось получить профиль ({type(exc).__name__}). Проверьте адрес и вход в Telegram.")
+            else:
+                invalidate_views()
+                st.session_state["collected_user_id"] = result["user_id"]
+                st.success("Профиль сохранён в локальной базе.")
+    elif submit:
+        group_name = target
+        log_placeholder = st.empty()
+        progress_placeholder = st.empty()
         collector = TelegramCollector(api_id=api_id, api_hash=api_hash, session_name=session_name)
         logs: list[str] = []
 
@@ -387,6 +411,11 @@ def render_collection_page() -> None:
                 st.success("Сбор и обработка завершены.")
             except Exception as exc:
                 st.error(f"Не удалось завершить сбор данных: {exc}")
+
+    if single and st.session_state.get("collected_user_id") is not None:
+        if st.button("Открыть собранный профиль"):
+            open_profile(st.session_state["collected_user_id"])
+            st.rerun()
 
     stats = load_dashboard_stats()
     cols = st.columns(4)
@@ -663,6 +692,22 @@ def render_profile_page() -> None:
         else:
             st.warning("У этого профиля нет username, поэтому внешние проверки не запускаются.")
 
+    if profile.get("username"):
+        with st.expander("Добавить ссылку GitHub"):
+            with st.form(f"github-{selected_user_id}", clear_on_submit=True):
+                url = st.text_input("Ссылка на профиль GitHub", placeholder="https://github.com/username")
+                if st.form_submit_button("Добавить кандидата"):
+                    try:
+                        add_github_candidate(int(selected_user_id), profile["username"], url)
+                    except ValueError:
+                        st.warning("Укажите ссылку на профиль GitHub без пути к репозиторию и параметров.")
+                    except database.StaleUsernameCheck:
+                        st.warning("Ник изменился. Обновите карточку.")
+                    else:
+                        invalidate_views()
+                        st.session_state["enrichment_flash"] = {
+                            "status": "done", "message": "Ссылка добавлена для проверки. Владелец пока не подтверждён."}
+                        st.rerun()
     review_cols = st.columns(2)
     if review_cols[0].button("Проверить через SpiderFoot", key=f"sf-{selected_user_id}",
                              disabled=not profile.get("username") or not is_spiderfoot_available()):
@@ -790,6 +835,10 @@ def render_exports_page() -> None:
 def main() -> None:
     configure_page()
     demo = "--demo" in sys.argv[1:]
+    if not demo and "--login" in sys.argv[1:]:
+        from web_login import allow_access
+        if not allow_access():
+            return
     render_brand(demo)
     if demo:
         with st.sidebar:

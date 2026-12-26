@@ -22,13 +22,33 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def fetch_public_account(profile_url: str) -> dict:
-    """First supported adapter: public GitHub user metadata, not arbitrary URLs."""
-    parsed = urlsplit(profile_url)
+def _github_login(profile_url: str) -> str:
+    try:
+        parsed = urlsplit(profile_url)
+    except ValueError:
+        return ""
     login = parsed.path.strip("/")
     if (parsed.scheme != "https" or parsed.netloc.lower() not in {"github.com", "www.github.com"}
-            or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", login)
             or parsed.query or parsed.fragment):
+        return ""
+    return login
+
+
+def add_github_candidate(user_id: int, username: str, url: str) -> None:
+    login = _github_login(url.strip()).lower()
+    if not login:
+        raise ValueError("Invalid GitHub profile URL")
+    # Each manual candidate has its own source key. Rechecking one must not retire the others.
+    database.save_social_accounts(user_id, username, [
+        {"site_name": "GitHub", "profile_url": "https://github.com/" + login, "username": login}
+    ], source="manual:github:" + login)
+
+
+def fetch_public_account(profile_url: str) -> dict:
+    """First supported adapter: public GitHub user metadata, not arbitrary URLs."""
+    login = _github_login(profile_url)
+    if not login:
         return {"fetch_status": "unsupported", "profile_url": profile_url}
     endpoint = "https://api.github.com/users/" + quote(login, safe="")
     request = Request(endpoint, headers={"User-Agent": "kursa4-osint",

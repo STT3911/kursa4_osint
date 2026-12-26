@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 .env
 *.session
+*.session-*
 *.db
 identity_pairs.csv
 identity_pairs.csv.bak
